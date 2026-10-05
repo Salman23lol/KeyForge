@@ -1,0 +1,718 @@
+// KeyForge: keyboard remapper. This file is the Windows shell around the engine: the
+// low-level keyboard hook, the worker that plays timed macros, the tray icon and config
+// reloading.
+//
+// Threads:
+//   UI thread      tray icon, menu, the window (gui.cpp), config file watching, foreground app
+//   engine thread  owns the keyboard hook and the Engine; nothing else touches the Engine
+//   worker thread  continues macros after their first wait
+#include <windows.h>
+
+#include <commctrl.h>
+#include <mmsystem.h>
+#include <shellapi.h>
+
+#include <atomic>
+#include <string>
+
+#include "app.h"
+#include "config.h"
+#include "default_config.h"
+#include "engine.h"
+#include "executor.h"
+#include "keys.h"
+#include "winoutput.h"
+
+using namespace kf;
+
+namespace {
+
+const wchar_t kWindowClass[] = L"KeyForgeTray";
+const wchar_t kMutexName[] = L"Local\\KeyForge.SingleInstance";
+const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+// Messages posted to the engine thread.
+enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_QUIT };
+// Messages posted to the tray window.
+enum : UINT { UM_TRAY = WM_APP + 20, UM_STATE, UM_RELOAD, UM_EXIT, UM_SHOW };
+
+enum : UINT {
+    ID_ENABLED = 1, ID_EDIT, ID_RELOAD, ID_PROBLEMS, ID_FOLDER, ID_AUTOSTART, ID_ADMIN, ID_EXIT, ID_OPEN, ID_DRIVER,
+    ID_PROFILE = 100,
+};
+
+WinOutput g_out;
+Executor g_exec(g_out);
+Engine g_engine(g_out, g_exec);
+
+HWND g_hwnd;
+HHOOK g_hook;
+DWORD g_engineTid;
+HANDLE g_engineReady, g_wake;
+std::atomic<bool> g_quit{false};
+std::atomic<bool> g_processInjected{false};
+std::atomic<HWND> g_captureTarget{nullptr};  // set while the window is recording a key
+
+// UI-thread state.
+std::wstring g_exePath, g_confPath;
+bool g_customConf = false;
+bool g_trayOnly = false;
+std::shared_ptr<const Config> g_cfg;
+ULONGLONG g_confStamp = 0;
+int g_reloadTries = 0;
+bool g_paused = false;
+int g_profile = 0;
+HICON g_iconOn, g_iconOff;
+NOTIFYICONDATAW g_nid{};
+UINT g_taskbarCreated;
+
+// ---------------------------------------------------------------- engine thread
+
+// Recording a key for the window: the first non-modifier key pressed (or a modifier tapped
+// on its own) is reported together with the modifiers held. Every key involved is hidden
+// from the engine and from other programs until it has been released again.
+bool captureKey(uint16_t vk, bool down) {
+    static bool held[256];
+    static int heldCount = 0;
+    static uint8_t mods = 0;
+    HWND target = g_captureTarget.load(std::memory_order_relaxed);
+    if (!target && heldCount == 0) return false;
+
+    uint8_t cls = modClassOf(vk);
+    if (down) {
+        if (held[vk]) return true;
+        if (!target) return false;
+        held[vk] = true;
+        ++heldCount;
+        if (cls) {
+            mods |= cls;
+            return true;
+        }
+    } else {
+        if (!held[vk]) return false;  // went down before recording started
+        held[vk] = false;
+        --heldCount;
+        if (cls) mods &= ~cls;
+        if (!cls || !target) {
+            if (heldCount == 0) mods = 0;
+            return true;
+        }
+    }
+    PostMessageW(target, gui::UM_CAPTURED, vk, mods);
+    g_captureTarget = nullptr;
+    return true;
+}
+
+LRESULT CALLBACK hookProc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        bool injected = (k->flags & LLKHF_INJECTED) != 0;
+        // Keys sent through the driver arrive looking like real hardware, so they are
+        // recognised by the tag when it survives and by what was just sent otherwise.
+        bool ours = k->dwExtraInfo == kInjectTag ||
+                    (!injected && driverConsume(k->scanCode, (k->flags & LLKHF_EXTENDED) != 0, !(k->flags & LLKHF_UP)));
+        if (!ours && (!injected || g_processInjected.load(std::memory_order_relaxed)) && k->vkCode < 256) {
+            bool down = !(k->flags & LLKHF_UP);
+            if (captureKey((uint16_t)k->vkCode, down)) return 1;
+            if (g_engine.onKey((uint16_t)k->vkCode, down, nowUs())) return 1;
+        }
+    }
+    return CallNextHookEx(g_hook, code, wp, lp);
+}
+
+void postState() { PostMessageW(g_hwnd, UM_STATE, g_engine.paused(), g_engine.profile()); }
+
+bool handleEngineMessage(const MSG& msg) {
+    switch (msg.message) {
+        case TM_CONFIG: {
+            auto* cfg = (std::shared_ptr<const Config>*)msg.lParam;
+            g_processInjected = (*cfg)->processInjected;
+            g_engine.setConfig(*cfg);
+            delete cfg;
+            postState();
+            break;
+        }
+        case TM_APP: {
+            auto* name = (std::wstring*)msg.lParam;
+            g_engine.setApp(*name);
+            delete name;
+            break;
+        }
+        case TM_PAUSE:
+            g_engine.setPaused(msg.wParam == 2 ? !g_engine.paused() : msg.wParam != 0);
+            postState();
+            break;
+        case TM_PROFILE:
+            g_engine.setProfile((int)msg.wParam);
+            postState();
+            break;
+        case TM_CMD:
+            switch ((int)msg.wParam) {
+                case CmdPause:
+                    g_engine.setPaused(!g_engine.paused());
+                    postState();
+                    break;
+                case CmdProfile:
+                    g_engine.setProfile((int)msg.lParam);
+                    postState();
+                    break;
+                case CmdReload: PostMessageW(g_hwnd, UM_RELOAD, 0, 0); break;
+                case CmdExit: PostMessageW(g_hwnd, UM_EXIT, 0, 0); break;
+                case CmdTaskDone: g_engine.onTaskDone((uint32_t)msg.lParam); break;
+            }
+            break;
+        case TM_QUIT:
+            return false;
+    }
+    return true;
+}
+
+DWORD WINAPI engineThread(void*) {
+    MSG msg;
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // creates the message queue
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+    g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, hookProc, GetModuleHandleW(nullptr), 0);
+    SetEvent(g_engineReady);
+
+    // Hook calls arrive inside the wait/peek below. The wait also wakes for the engine's own
+    // deadline (tap-or-hold and chord timeouts).
+    bool running = g_hook != nullptr;
+    while (running) {
+        DWORD timeout = INFINITE;
+        if (int64_t d = g_engine.deadline()) {
+            int64_t left = d - nowUs();
+            timeout = left <= 0 ? 0 : (DWORD)((left + 999) / 1000);
+        }
+        MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.hwnd) DispatchMessageW(&msg);
+            else if (!handleEngineMessage(msg)) running = false;
+        }
+        int64_t now = nowUs();
+        if (g_engine.deadline() && now >= g_engine.deadline()) g_engine.onTimer(now);
+    }
+    if (g_hook) UnhookWindowsHookEx(g_hook);
+    g_engine.releaseAll();
+    return 0;
+}
+
+// ---------------------------------------------------------------- worker thread
+
+DWORD WINAPI workerThread(void*) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+    while (!g_quit) {
+        int64_t due = g_exec.nextDue();
+        if (!due) {
+            WaitForSingleObject(g_wake, INFINITE);
+            continue;
+        }
+        int64_t left = due - nowUs();
+        if (left > 1200) {
+            // Sleep to within a millisecond of the deadline, then spin the remainder.
+            WaitForSingleObject(g_wake, (DWORD)((left - 200) / 1000));
+            continue;
+        }
+        while (nowUs() < due) YieldProcessor();
+        g_exec.runDue(nowUs());
+    }
+    return 0;
+}
+
+// ---------------------------------------------------------------- tray icon
+
+HICON makeIcon(bool active) {
+    int s = GetSystemMetrics(SM_CXSMICON);
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+    bi.bmiHeader.biWidth = s;
+    bi.bmiHeader.biHeight = -s;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    DWORD* bits = nullptr;
+    HDC dc = CreateCompatibleDC(nullptr);
+    HBITMAP color = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void**)&bits, nullptr, 0);
+    HBITMAP mask = CreateBitmap(s, s, 1, 1, nullptr);
+    if (!color || !bits) {
+        DeleteDC(dc);
+        return LoadIconW(nullptr, IDI_APPLICATION);
+    }
+    HGDIOBJ oldBmp = SelectObject(dc, color);
+
+    HBRUSH brush = CreateSolidBrush(active ? RGB(226, 88, 34) : RGB(128, 128, 128));
+    HGDIOBJ oldBrush = SelectObject(dc, brush);
+    HGDIOBJ oldPen = SelectObject(dc, GetStockObject(NULL_PEN));
+    RoundRect(dc, 0, 0, s + 1, s + 1, s / 3, s / 3);
+
+    HFONT font = CreateFontW(-(s * 11 / 16), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0,
+                             NONANTIALIASED_QUALITY, 0, L"Segoe UI");
+    HGDIOBJ oldFont = SelectObject(dc, font);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, RGB(255, 255, 255));
+    RECT rc{0, 0, s, s};
+    DrawTextW(dc, L"K", 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    GdiFlush();
+
+    // GDI leaves alpha at zero; make everything that was drawn opaque.
+    for (int i = 0; i < s * s; ++i)
+        if (bits[i] & 0x00FFFFFF) bits[i] |= 0xFF000000;
+
+    SelectObject(dc, oldFont);
+    SelectObject(dc, oldPen);
+    SelectObject(dc, oldBrush);
+    SelectObject(dc, oldBmp);
+    ICONINFO ii{TRUE, 0, 0, mask, color};
+    HICON icon = CreateIconIndirect(&ii);
+    DeleteObject(font);
+    DeleteObject(brush);
+    DeleteObject(color);
+    DeleteObject(mask);
+    DeleteDC(dc);
+    return icon;
+}
+
+void updateTray() {
+    g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    g_nid.hIcon = g_paused ? g_iconOff : g_iconOn;
+    std::wstring tip = L"KeyForge";
+    if (g_cfg && g_cfg->profiles.size() > 1 && g_profile < (int)g_cfg->profiles.size())
+        tip += L" - " + g_cfg->profiles[g_profile];
+    if (g_paused) tip += L" (paused)";
+    wcsncpy_s(g_nid.szTip, tip.c_str(), _TRUNCATE);
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+void balloon(const std::wstring& title, const std::wstring& text, bool warning) {
+    g_nid.uFlags = NIF_INFO;
+    wcsncpy_s(g_nid.szInfoTitle, title.c_str(), _TRUNCATE);
+    wcsncpy_s(g_nid.szInfo, text.c_str(), _TRUNCATE);
+    g_nid.dwInfoFlags = warning ? NIIF_WARNING : NIIF_INFO;
+    Shell_NotifyIconW(NIM_MODIFY, &g_nid);
+}
+
+void addTray() {
+    g_nid.cbSize = sizeof(g_nid);
+    g_nid.hWnd = g_hwnd;
+    g_nid.uID = 1;
+    g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
+    g_nid.uCallbackMessage = UM_TRAY;
+    g_nid.hIcon = g_iconOn;
+    wcscpy_s(g_nid.szTip, L"KeyForge");
+    Shell_NotifyIconW(NIM_ADD, &g_nid);
+    updateTray();
+}
+
+// ---------------------------------------------------------------- config
+
+ULONGLONG fileStamp(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &d)) return 0;
+    return ((ULONGLONG)d.ftLastWriteTime.dwHighDateTime << 32 | d.ftLastWriteTime.dwLowDateTime) ^
+           ((ULONGLONG)d.nFileSizeLow << 40);
+}
+
+bool loadConfig(bool announce) {
+    ULONGLONG stamp = fileStamp(g_confPath);
+    std::shared_ptr<Config> cfg = loadConfigFile(g_confPath);
+    if (!cfg) return false;
+    g_confStamp = stamp;
+    g_cfg = cfg;
+    g_out.useDriver = cfg->useDriver;
+    PostThreadMessageW(g_engineTid, TM_CONFIG, 0, (LPARAM) new std::shared_ptr<const Config>(cfg));
+    gui::refresh();
+
+    if (!cfg->errors.empty()) {
+        std::wstring text = cfg->errors[0];
+        if (cfg->errors.size() > 1) text += L"\n(+" + std::to_wstring(cfg->errors.size() - 1) + L" more - see the tray menu)";
+        balloon(L"KeyForge: problem in keyforge.conf", text, true);
+    } else if (announce && cfg->notifications) {
+        balloon(L"KeyForge", L"Config reloaded - " + std::to_wstring(cfg->rules.size()) + L" rules active.", false);
+    }
+    return true;
+}
+
+
+// ---------------------------------------------------------------- system integration
+
+bool autostartEnabled() {
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"KeyForge", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
+           ERROR_SUCCESS;
+}
+
+void setAutostart(bool on) {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
+    if (on) {
+        std::wstring cmd = L"\"" + g_exePath + L"\" --tray";
+        RegSetValueExW(key, L"KeyForge", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        RegDeleteValueW(key, L"KeyForge");
+    }
+    RegCloseKey(key);
+}
+
+std::wstring restartArgs() {
+    std::wstring args = L"--restart";
+    if (g_trayOnly) args += L" --tray";
+    if (g_customConf) args += L" --config \"" + g_confPath + L"\"";
+    return args;
+}
+
+void reportForegroundApp() {
+    PostThreadMessageW(g_engineTid, TM_APP, 0, (LPARAM) new std::wstring(app::exeNameOf(GetForegroundWindow())));
+}
+
+void CALLBACK foregroundChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { reportForegroundApp(); }
+
+// ---------------------------------------------------------------- tray window
+
+void showMenu() {
+    HMENU menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, ID_OPEN, L"Open KeyForge");
+    SetMenuDefaultItem(menu, ID_OPEN, FALSE);
+    AppendMenuW(menu, MF_STRING | (g_paused ? 0 : MF_CHECKED), ID_ENABLED, L"Enabled");
+    if (g_cfg && g_cfg->profiles.size() > 1) {
+        HMENU profiles = CreatePopupMenu();
+        for (size_t i = 0; i < g_cfg->profiles.size(); ++i)
+            AppendMenuW(profiles, MF_STRING | ((int)i == g_profile ? MF_CHECKED : 0), ID_PROFILE + (UINT)i,
+                        g_cfg->profiles[i].c_str());
+        AppendMenuW(menu, MF_POPUP, (UINT_PTR)profiles, L"Profile");
+    }
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_EDIT, L"Edit config file");
+    AppendMenuW(menu, MF_STRING, ID_RELOAD, L"Reload config");
+    if (g_cfg && !g_cfg->errors.empty()) {
+        std::wstring label = L"Show config problems (" + std::to_wstring(g_cfg->errors.size()) + L")";
+        AppendMenuW(menu, MF_STRING, ID_PROBLEMS, label.c_str());
+    }
+    AppendMenuW(menu, MF_STRING, ID_FOLDER, L"Open folder");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (autostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
+    if (!app::elevated()) AppendMenuW(menu, MF_STRING, ID_ADMIN, L"Restart as administrator");
+    if (app::driverState() == app::DriverMissing) AppendMenuW(menu, MF_STRING, ID_DRIVER, L"Install game driver...");
+    if (app::driverState() == app::DriverOn) AppendMenuW(menu, MF_STRING, ID_DRIVER, L"Remove game driver...");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, ID_EXIT, L"Exit");
+
+    POINT pt;
+    GetCursorPos(&pt);
+    SetForegroundWindow(g_hwnd);
+    TrackPopupMenu(menu, TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_hwnd, nullptr);
+    PostMessageW(g_hwnd, WM_NULL, 0, 0);
+    DestroyMenu(menu);
+}
+
+void onCommand(UINT id) {
+    if (id >= ID_PROFILE) {
+        PostThreadMessageW(g_engineTid, TM_PROFILE, id - ID_PROFILE, 0);
+        return;
+    }
+    switch (id) {
+        case ID_OPEN: gui::show(); break;
+        case ID_ENABLED: app::togglePause(); break;
+        case ID_EDIT: app::editFile(); break;
+        case ID_RELOAD:
+            if (!loadConfig(true)) balloon(L"KeyForge", L"Could not read keyforge.conf.", true);
+            break;
+        case ID_PROBLEMS: app::showProblems(g_hwnd); break;
+        case ID_FOLDER: ShellExecuteW(nullptr, L"open", g_confPath.substr(0, g_confPath.find_last_of(L'\\')).c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
+        case ID_AUTOSTART: setAutostart(!autostartEnabled()); break;
+        case ID_ADMIN: app::restartAsAdmin(); break;
+        case ID_DRIVER: app::installDriver(g_hwnd); break;
+        case ID_EXIT: DestroyWindow(g_hwnd); break;
+    }
+}
+
+LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case UM_TRAY:
+            if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) showMenu();
+            else if (LOWORD(lp) == WM_LBUTTONUP) gui::show();
+            return 0;
+        case UM_SHOW:
+            gui::show();
+            return 0;
+        case UM_STATE: {
+            bool profileChanged = g_profile != (int)lp;
+            g_paused = wp != 0;
+            g_profile = (int)lp;
+            updateTray();
+            gui::refresh();
+            if (profileChanged && g_cfg && g_cfg->notifications && g_profile < (int)g_cfg->profiles.size())
+                balloon(L"KeyForge", L"Profile: " + g_cfg->profiles[g_profile], false);
+            return 0;
+        }
+        case UM_RELOAD:
+            loadConfig(true);
+            return 0;
+        case UM_EXIT:
+        case WM_CLOSE:
+            DestroyWindow(hwnd);
+            return 0;
+        case WM_COMMAND:
+            onCommand(LOWORD(wp));
+            return 0;
+        case WM_TIMER:
+            // The config file changed on disk. Editors often write in several steps, so the
+            // read is retried a few times before giving up.
+            KillTimer(hwnd, 1);
+            if (fileStamp(g_confPath) != g_confStamp) {
+                if (loadConfig(true)) g_reloadTries = 0;
+                else if (++g_reloadTries < 10) SetTimer(hwnd, 1, 200, nullptr);
+            }
+            return 0;
+        case WM_DESTROY:
+            Shell_NotifyIconW(NIM_DELETE, &g_nid);
+            PostQuitMessage(0);
+            return 0;
+    }
+    if (msg == g_taskbarCreated && g_taskbarCreated) {
+        addTray();  // Explorer restarted and forgot the icon
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+void writeDefaultConfig() {
+    HANDLE f = CreateFileW(g_confPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD written;
+    WriteFile(f, kDefaultConfig, (DWORD)(sizeof(kDefaultConfig) - 1), &written, nullptr);
+    CloseHandle(f);
+}
+
+}  // namespace
+
+namespace app {
+
+const std::wstring& confPath() { return g_confPath; }
+std::shared_ptr<const Config> config() { return g_cfg; }
+bool paused() { return g_paused; }
+int profile() { return g_profile; }
+HICON icon() { return g_iconOn; }
+
+bool reload(bool announce) { return loadConfig(announce); }
+void togglePause() { PostThreadMessageW(g_engineTid, TM_PAUSE, 2, 0); }
+void setProfile(int index) { PostThreadMessageW(g_engineTid, TM_PROFILE, (WPARAM)index, 0); }
+void capture(HWND target) { g_captureTarget = target; }
+void notify(const std::wstring& text) { balloon(L"KeyForge", text, false); }
+
+bool elevated() {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION e{};
+    DWORD size = 0;
+    BOOL ok = GetTokenInformation(token, TokenElevation, &e, sizeof(e), &size);
+    CloseHandle(token);
+    return ok && e.TokenIsElevated;
+}
+
+void restartAsAdmin() {
+    if ((INT_PTR)ShellExecuteW(nullptr, L"runas", g_exePath.c_str(), restartArgs().c_str(), nullptr, SW_SHOWNORMAL) > 32)
+        DestroyWindow(g_hwnd);
+}
+
+DriverState driverState() {
+    if (driverReady()) return DriverOn;
+    std::wstring installer = g_exePath.substr(0, g_exePath.find_last_of(L'\\') + 1) + L"install-interception.exe";
+    return GetFileAttributesW(installer.c_str()) != INVALID_FILE_ATTRIBUTES ? DriverMissing : DriverUnavailable;
+}
+
+// Installs or removes the Interception driver with its own installer, which needs
+// administrator rights and a restart of the PC to take effect.
+void installDriver(HWND owner) {
+    bool remove = driverReady();
+    const wchar_t* question =
+        remove ? L"Remove the game driver?\n\nKeyForge goes back to standard mode after the PC restarts."
+               : L"Install the game driver?\n\n"
+                 L"It makes the keys KeyForge sends look like they come from a real keyboard, for games "
+                 L"that ignore generated keys.\n\n"
+                 L"- It is a keyboard driver (Interception) and needs administrator rights.\n"
+                 L"- The PC must be restarted before it works.\n"
+                 L"- Games with strict anti-cheat may refuse to run, or ban, while it is installed.";
+    if (MessageBoxW(owner, question, L"KeyForge", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+
+    std::wstring dir = g_exePath.substr(0, g_exePath.find_last_of(L'\\') + 1);
+    std::wstring installer = dir + L"install-interception.exe";
+    SHELLEXECUTEINFOW sei{sizeof(sei)};
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.hwnd = owner;
+    sei.lpVerb = L"runas";
+    sei.lpFile = installer.c_str();
+    sei.lpParameters = remove ? L"/uninstall" : L"/install";
+    sei.lpDirectory = dir.c_str();
+    sei.nShow = SW_HIDE;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) {
+        MessageBoxW(owner, L"The driver installer did not start.", L"KeyForge", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    WaitForSingleObject(sei.hProcess, 60000);
+    CloseHandle(sei.hProcess);
+    // The installer puts its filter driver in System32\drivers as keyboard.sys.
+    wchar_t sys[MAX_PATH];
+    GetSystemDirectoryW(sys, ARRAYSIZE(sys));
+    bool present = GetFileAttributesW((std::wstring(sys) + L"\\drivers\\keyboard.sys").c_str()) != INVALID_FILE_ATTRIBUTES;
+    if (present == remove)
+        MessageBoxW(owner, L"The driver installer reported a problem. Nothing was changed.", L"KeyForge", MB_OK | MB_ICONWARNING);
+    else
+        MessageBoxW(owner, L"Done. Restart the PC, then start KeyForge again.", L"KeyForge", MB_OK | MB_ICONINFORMATION);
+}
+
+void editFile() {
+    ShellExecuteW(nullptr, nullptr, L"notepad.exe", (L"\"" + g_confPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+void showProblems(HWND owner) {
+    if (!g_cfg) return;
+    std::wstring text;
+    for (const std::wstring& e : g_cfg->errors) text += e + L"\n";
+    MessageBoxW(owner, text.c_str(), L"KeyForge - problems in keyforge.conf", MB_OK | MB_ICONWARNING);
+}
+
+std::wstring exeNameOf(HWND window) {
+    std::wstring name;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (HANDLE proc = pid ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid) : nullptr) {
+        wchar_t path[MAX_PATH * 2];
+        DWORD len = ARRAYSIZE(path);
+        if (QueryFullProcessImageNameW(proc, 0, path, &len)) {
+            name = path;
+            size_t slash = name.find_last_of(L"\\/");
+            if (slash != std::wstring::npos) name = name.substr(slash + 1);
+            CharLowerBuffW(name.data(), (DWORD)name.size());
+        }
+        CloseHandle(proc);
+    }
+    return name;
+}
+
+}  // namespace app
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
+    wchar_t exe[MAX_PATH * 2];
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    g_exePath = exe;
+    g_confPath = g_exePath.substr(0, g_exePath.find_last_of(L'\\') + 1) + L"keyforge.conf";
+
+    bool restart = false, trayOnly = false, noElevate = false;
+    int argc = 0;
+    if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        for (int i = 1; i < argc; ++i) {
+            if (!wcscmp(argv[i], L"--restart")) restart = true;
+            else if (!wcscmp(argv[i], L"--no-elevate")) noElevate = true;  // tests, or by choice
+            else if (!wcscmp(argv[i], L"--tray")) trayOnly = true;  // started with Windows: stay out of the way
+            else if (!wcscmp(argv[i], L"--config") && i + 1 < argc) g_confPath = argv[++i], g_customConf = true;
+        }
+        LocalFree(argv);
+    }
+
+    // One instance only. After "Restart as administrator" the old instance needs a moment
+    // to let go of the mutex.
+    HANDLE mutex = nullptr;
+    bool alreadyRunning = true;
+    auto takeMutex = [&](int tries) {
+        for (int i = 0; alreadyRunning && i < tries; ++i) {
+            if (i) Sleep(100);
+            SetLastError(0);
+            mutex = CreateMutexW(nullptr, TRUE, kMutexName);
+            // A mutex owned by an elevated KeyForge cannot even be opened from here.
+            alreadyRunning = GetLastError() == ERROR_ALREADY_EXISTS || (!mutex && GetLastError() == ERROR_ACCESS_DENIED);
+            if (alreadyRunning && mutex) CloseHandle(mutex);
+        }
+    };
+    takeMutex(restart ? 50 : 1);
+    if (alreadyRunning) {
+        // Starting KeyForge again just brings the running one's window up.
+        if (HWND running = FindWindowW(kWindowClass, nullptr)) PostMessageW(running, UM_SHOW, 0, 0);
+        return 0;
+    }
+
+    // Games that run as administrator hide their keystrokes from ordinary programs, so
+    // KeyForge asks for administrator rights itself. Declining the prompt still starts it,
+    // without them.
+    g_trayOnly = trayOnly;
+    if (!noElevate && !app::elevated()) {
+        ReleaseMutex(mutex);
+        CloseHandle(mutex);
+        if ((INT_PTR)ShellExecuteW(nullptr, L"runas", g_exePath.c_str(), restartArgs().c_str(), nullptr, SW_SHOWNORMAL) > 32)
+            return 0;
+        alreadyRunning = true;
+        takeMutex(1);
+        if (alreadyRunning) return 0;
+    }
+
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&icc);
+    timeBeginPeriod(1);  // millisecond-accurate waits for macros and tap/hold timing
+    if (!g_customConf) writeDefaultConfig();
+    driverStart(g_exePath.substr(0, g_exePath.find_last_of(L'\\') + 1) + L"interception.dll");
+
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = wndProc;
+    wc.hInstance = inst;
+    wc.lpszClassName = kWindowClass;
+    RegisterClassW(&wc);
+    g_hwnd = CreateWindowExW(0, kWindowClass, L"KeyForge", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
+    g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    // Lets a second, non-elevated launch ask this (elevated) one to show its window.
+    ChangeWindowMessageFilterEx(g_hwnd, UM_SHOW, MSGFLT_ALLOW, nullptr);
+    g_iconOn = makeIcon(true);
+    g_iconOff = makeIcon(false);
+    addTray();
+
+    g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_engineReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    g_exec.onQueued = [] { SetEvent(g_wake); };
+    HANDLE engine = CreateThread(nullptr, 0, engineThread, nullptr, CREATE_SUSPENDED, &g_engineTid);
+    g_out.cmdThread = g_engineTid;
+    g_out.cmdMessage = TM_CMD;
+    ResumeThread(engine);
+    WaitForSingleObject(g_engineReady, INFINITE);
+    HANDLE worker = CreateThread(nullptr, 0, workerThread, nullptr, 0, nullptr);
+
+    if (!g_hook) {
+        MessageBoxW(nullptr, L"Windows refused the keyboard hook, so KeyForge cannot run.", L"KeyForge", MB_OK | MB_ICONERROR);
+    } else if (!loadConfig(false)) {
+        balloon(L"KeyForge", L"Could not read keyforge.conf.", true);
+    }
+    reportForegroundApp();
+    if (g_hook && !trayOnly) gui::show();
+    HWINEVENTHOOK winEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, foregroundChanged, 0, 0,
+                                             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+
+    std::wstring dir = g_confPath.substr(0, g_confPath.find_last_of(L'\\'));
+    HANDLE watch = FindFirstChangeNotificationW(dir.c_str(), FALSE,
+                                                FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
+    DWORD handles = watch != INVALID_HANDLE_VALUE ? 1 : 0;
+
+    bool running = g_hook != nullptr;
+    while (running) {
+        DWORD r = MsgWaitForMultipleObjects(handles, &watch, FALSE, INFINITE, QS_ALLINPUT);
+        if (handles && r == WAIT_OBJECT_0) {
+            FindNextChangeNotification(watch);
+            SetTimer(g_hwnd, 1, 150, nullptr);
+            continue;
+        }
+        MSG msg;
+        while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+            if (msg.message == WM_QUIT) running = false;
+            if (gui::translate(&msg)) continue;
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    if (winEvent) UnhookWinEvent(winEvent);
+    if (handles) FindCloseChangeNotification(watch);
+    PostThreadMessageW(g_engineTid, TM_QUIT, 0, 0);
+    WaitForSingleObject(engine, 2000);
+    g_quit = true;
+    SetEvent(g_wake);
+    WaitForSingleObject(worker, 2000);
+    if (IsWindow(g_hwnd)) DestroyWindow(g_hwnd);
+    driverStop();
+    timeEndPeriod(1);
+    ReleaseMutex(mutex);
+    CloseHandle(mutex);
+    return 0;
+}

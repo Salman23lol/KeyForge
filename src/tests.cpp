@@ -1,0 +1,735 @@
+// Tests for the config parser and the engine, driven with fake keys and a fake clock.
+//
+//   keyforge_tests                       run the tests
+//   keyforge_tests --check <file>        report problems in a config file
+//   keyforge_tests --probe <exe> <conf>  start KeyForge and time a real F24 -> F23 remap
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "confdoc.h"
+#include "config.h"
+#include "default_config.h"
+#include "engine.h"
+#include "executor.h"
+#include "keys.h"
+
+using namespace kf;
+
+namespace {
+
+int g_failed = 0, g_checks = 0;
+
+void check(bool ok, const char* file, int line, const std::wstring& detail) {
+    ++g_checks;
+    if (ok) return;
+    ++g_failed;
+    wprintf(L"FAIL %hs:%d  %ls\n", file, line, detail.c_str());
+}
+
+#define EXPECT(cond) check((cond), __FILE__, __LINE__, L#cond)
+#define EXPECT_OUT(t, expected)                                                         \
+    do {                                                                                \
+        std::wstring got_ = (t).take();                                                 \
+        check(got_ == (expected), __FILE__, __LINE__,                                   \
+              std::wstring(L"expected [") + (expected) + L"] got [" + got_ + L"]");     \
+    } while (0)
+
+// Records generated input as text: "+a" key down, "-a" key up, "c:x" typed character.
+struct FakeOutput : IOutput {
+    std::vector<std::wstring> log;
+    Engine* engine = nullptr;
+
+    void send(const OutEvent* ev, size_t n) override {
+        for (size_t i = 0; i < n; ++i) {
+            const OutEvent& e = ev[i];
+            switch (e.type) {
+                case OutEvent::Key: log.push_back((e.down ? L"+" : L"-") + keyName(e.vk)); break;
+                case OutEvent::Char:
+                    if (e.down) log.push_back(std::wstring(L"c:") + (wchar_t)e.vk);
+                    break;
+                case OutEvent::Move: log.push_back(L"move:" + std::to_wstring(e.a) + L"," + std::to_wstring(e.b)); break;
+                case OutEvent::Scroll: log.push_back(L"scroll:" + std::to_wstring(e.a)); break;
+                case OutEvent::HScroll: log.push_back(L"hscroll:" + std::to_wstring(e.a)); break;
+            }
+        }
+    }
+    void run(const std::wstring& what) override { log.push_back(L"run:" + what); }
+    void command(int cmd, int arg) override {
+        switch (cmd) {
+            case CmdPause: engine->setPaused(!engine->paused()); break;
+            case CmdProfile: engine->setProfile(arg); break;
+            case CmdTaskDone: engine->onTaskDone((uint32_t)arg); break;
+            default: log.push_back(L"cmd:" + std::to_wstring(cmd));
+        }
+    }
+};
+
+struct Rig {
+    FakeOutput out;
+    Executor exec{out};
+    Engine engine{out, exec};
+    std::shared_ptr<Config> cfg;
+    int64_t now = 1000000;
+
+    explicit Rig(const wchar_t* text) {
+        out.engine = &engine;
+        cfg = parseConfig(text);
+        for (const std::wstring& e : cfg->errors) wprintf(L"  config: %ls\n", e.c_str());
+        engine.setConfig(cfg);
+    }
+    bool down(const wchar_t* key) { return engine.onKey(keyFromName(key), true, now); }
+    bool up(const wchar_t* key) { return engine.onKey(keyFromName(key), false, now); }
+    bool tap(const wchar_t* key) {
+        bool swallowed = down(key);
+        up(key);
+        return swallowed;
+    }
+    void wait(int ms) {
+        for (int i = 0; i < ms; ++i) {
+            now += 1000;
+            exec.runDue(now);
+            if (engine.deadline() && now >= engine.deadline()) engine.onTimer(now);
+        }
+    }
+    std::wstring take() {
+        std::wstring s;
+        for (const std::wstring& e : out.log) s += (s.empty() ? L"" : L" ") + e;
+        out.log.clear();
+        return s;
+    }
+};
+
+void testRemapping() {
+    {
+        Rig t(L"up = down down");
+        EXPECT(t.down(L"up"));
+        EXPECT_OUT(t, L"+down -down +down -down");
+        EXPECT(t.down(L"up"));  // keyboard auto-repeat fires it again
+        EXPECT_OUT(t, L"+down -down +down -down");
+        EXPECT(t.up(L"up"));
+        EXPECT_OUT(t, L"");
+        EXPECT(!t.down(L"left"));  // unrelated keys are left alone
+        EXPECT(!t.up(L"left"));
+    }
+    {
+        Rig t(L"pgdn = down*3");
+        t.down(L"pgdn");
+        EXPECT_OUT(t, L"+down -down +down -down +down -down");
+    }
+    {
+        Rig t(L"capslock = esc");
+        EXPECT(t.down(L"capslock"));
+        EXPECT_OUT(t, L"+esc");
+        t.down(L"capslock");
+        EXPECT_OUT(t, L"+esc");  // held key keeps repeating
+        EXPECT(t.up(L"capslock"));
+        EXPECT_OUT(t, L"-esc");
+    }
+    {
+        Rig t(L"f1 = ctrl+shift+t");
+        t.down(L"f1");
+        EXPECT_OUT(t, L"+lctrl +lshift +t");
+        t.up(L"f1");
+        EXPECT_OUT(t, L"-t -lshift -lctrl");
+    }
+    {
+        Rig t(L"f2 = \"Hi\\n\"\nrwin = none");
+        t.down(L"f2");
+        EXPECT_OUT(t, L"c:H c:i +enter -enter");
+        t.down(L"f2");
+        EXPECT_OUT(t, L"");  // text is not repeated while the key is held
+        t.up(L"f2");
+        EXPECT(t.down(L"rwin"));
+        EXPECT(t.up(L"rwin"));
+        EXPECT_OUT(t, L"");
+    }
+}
+
+void testModifiers() {
+    {
+        Rig t(L"ctrl+h = left");
+        EXPECT(!t.down(L"h"));  // without ctrl the rule does not apply
+        t.up(L"h");
+        EXPECT(!t.down(L"lctrl"));
+        EXPECT(t.down(L"h"));
+        EXPECT_OUT(t, L"-lctrl +left");  // ctrl is lifted so the app sees plain Left
+        EXPECT(t.up(L"h"));
+        EXPECT_OUT(t, L"-left +lctrl");
+        EXPECT(!t.up(L"lctrl"));
+    }
+    {
+        Rig t(L"alt+h = left");
+        t.down(L"lalt");
+        t.down(L"h");
+        EXPECT_OUT(t, L"+vke8 -vke8 -lalt +left");
+        t.up(L"lalt");  // let go of alt first: it must not be pressed again afterwards
+        t.up(L"h");
+        EXPECT_OUT(t, L"-left");
+    }
+    {
+        Rig t(L"ctrl+j = ctrl+left\nctrl+k = a b");
+        t.down(L"lctrl");
+        t.down(L"j");
+        EXPECT_OUT(t, L"+lctrl +left");  // output wants ctrl too, so it stays down
+        t.up(L"j");
+        EXPECT_OUT(t, L"-left -lctrl");
+        t.down(L"k");
+        EXPECT_OUT(t, L"-lctrl +a -a +b -b +lctrl");
+    }
+    {
+        Rig t(L"a = x\nshift+a = y");
+        t.down(L"a");
+        EXPECT_OUT(t, L"+x");
+        t.up(L"a");
+        t.take();
+        t.down(L"rshift");
+        t.down(L"a");
+        EXPECT_OUT(t, L"-rshift +y");  // the more specific rule wins
+    }
+}
+
+void testMacros() {
+    {
+        Rig t(L"f3 = a wait:50 b");
+        t.down(L"f3");
+        EXPECT_OUT(t, L"+a -a");
+        t.up(L"f3");
+        t.wait(49);
+        EXPECT_OUT(t, L"");
+        t.wait(2);
+        EXPECT_OUT(t, L"+b -b");
+    }
+    {
+        Rig t(L"f3 = down:lshift a up:lshift scroll:-3 move:4,-5 run:\"notepad.exe a b\"");
+        t.down(L"f3");
+        EXPECT_OUT(t, L"+lshift +a -a -lshift scroll:-3 move:4,-5");
+        t.wait(1);
+        EXPECT_OUT(t, L"run:notepad.exe a b");
+    }
+    {
+        Rig t(L"[app:game.exe press:20]\nup = down*2");
+        EXPECT(!t.down(L"up"));
+        t.up(L"up");
+        t.engine.setApp(L"game.exe");
+        t.down(L"up");
+        EXPECT_OUT(t, L"+down");
+        t.wait(20);
+        EXPECT_OUT(t, L"-down");
+        t.wait(20);
+        EXPECT_OUT(t, L"+down");
+        t.wait(20);
+        EXPECT_OUT(t, L"-down");
+        t.wait(100);
+        EXPECT_OUT(t, L"");
+        t.down(L"up");  // still held: keyboard auto-repeat starts the next round
+        EXPECT_OUT(t, L"+down");
+        t.down(L"up");  // ...but not while a round is still playing
+        EXPECT_OUT(t, L"");
+        t.wait(20);
+        EXPECT_OUT(t, L"-down");
+    }
+    {
+        // Turbo holds the key for half of each period: 20 per second = 25 ms down, 25 ms up.
+        Rig t(L"f7 = turbo@20: x");
+        t.down(L"f7");
+        EXPECT_OUT(t, L"+x");
+        t.wait(24);
+        EXPECT_OUT(t, L"");
+        t.wait(1);
+        EXPECT_OUT(t, L"-x");
+        t.wait(25);
+        EXPECT_OUT(t, L"+x");
+    }
+    {
+        // A timed macro started with a modifier gives the modifier back when it ends.
+        Rig t(L"ctrl+m = a wait:10 b");
+        t.down(L"lctrl");
+        t.down(L"m");
+        EXPECT_OUT(t, L"-lctrl +a -a");
+        t.wait(11);
+        EXPECT_OUT(t, L"+b -b +lctrl");
+    }
+}
+
+void testTapHold() {
+    const wchar_t* cfg = L"tap:capslock = esc\nhold:capslock = layer:nav\n[layer:nav]\ni = up";
+    {
+        Rig t(cfg);
+        EXPECT(t.down(L"capslock"));
+        EXPECT_OUT(t, L"");
+        EXPECT(t.up(L"capslock"));
+        EXPECT_OUT(t, L"+esc -esc");
+    }
+    {
+        Rig t(cfg);
+        EXPECT(!t.down(L"i"));  // layer off: i is just i
+        t.up(L"i");
+        t.down(L"capslock");
+        t.wait(210);
+        EXPECT(t.down(L"i"));
+        EXPECT_OUT(t, L"+up");
+        t.up(L"i");
+        EXPECT_OUT(t, L"-up");
+        t.up(L"capslock");
+        EXPECT_OUT(t, L"");
+        EXPECT(!t.down(L"i"));
+    }
+    {
+        Rig t(cfg);
+        t.down(L"capslock");
+        EXPECT(t.down(L"i"));  // another key pressed straight away settles it as a hold
+        EXPECT_OUT(t, L"+up");
+    }
+    {
+        // Only a tap rule: holding the key behaves like the ordinary key.
+        Rig t(L"tap:f4 = x");
+        t.down(L"f4");
+        t.wait(210);
+        EXPECT_OUT(t, L"+f4");
+        EXPECT(!t.up(L"f4"));
+    }
+}
+
+void testDoubleTap() {
+    {
+        Rig t(L"tap:f5 = a\ndouble:f5 = b");
+        t.tap(L"f5");
+        EXPECT_OUT(t, L"");
+        t.wait(260);
+        EXPECT_OUT(t, L"+a -a");
+        t.tap(L"f5");
+        t.wait(50);
+        t.down(L"f5");
+        EXPECT_OUT(t, L"+b");
+        t.up(L"f5");
+        EXPECT_OUT(t, L"-b");
+    }
+    {
+        Rig t(L"double:f6 = b");
+        EXPECT(!t.down(L"f6"));  // first tap is untouched, with no delay
+        EXPECT(!t.up(L"f6"));
+        t.wait(50);
+        EXPECT(t.down(L"f6"));
+        EXPECT_OUT(t, L"+b");
+        EXPECT(t.up(L"f6"));
+        EXPECT_OUT(t, L"-b");
+        t.wait(400);
+        EXPECT(!t.down(L"f6"));  // too slow to count as a double-tap
+    }
+}
+
+void testChords() {
+    const wchar_t* cfg = L"j&k = esc";
+    {
+        Rig t(cfg);
+        EXPECT(t.down(L"j"));
+        EXPECT_OUT(t, L"");
+        EXPECT(t.down(L"k"));
+        EXPECT_OUT(t, L"+esc");
+        EXPECT(t.up(L"j"));
+        EXPECT_OUT(t, L"-esc");
+        EXPECT(t.up(L"k"));
+        EXPECT_OUT(t, L"");
+    }
+    {
+        Rig t(cfg);
+        t.down(L"j");
+        t.wait(45);
+        EXPECT_OUT(t, L"+j");  // nobody joined: j is typed after all
+        EXPECT(!t.up(L"j"));
+    }
+    {
+        Rig t(cfg);
+        t.down(L"j");
+        EXPECT(!t.down(L"x"));
+        EXPECT_OUT(t, L"+j");  // j comes out before the x that interrupted it
+    }
+    {
+        Rig t(cfg);
+        t.down(L"j");
+        EXPECT(!t.up(L"j"));
+        EXPECT_OUT(t, L"+j");
+    }
+    {
+        Rig t(L"a&s&d = f12");
+        t.down(L"a");
+        t.down(L"s");
+        EXPECT_OUT(t, L"");
+        t.down(L"d");
+        EXPECT_OUT(t, L"+f12");
+    }
+}
+
+void testTurboAndToggle() {
+    {
+        Rig t(L"f7 = turbo@100: x");
+        t.down(L"f7");
+        EXPECT_OUT(t, L"+x");
+        t.wait(5);
+        EXPECT_OUT(t, L"-x");
+        t.wait(5);
+        EXPECT_OUT(t, L"+x");
+        t.wait(2);
+        t.up(L"f7");
+        EXPECT_OUT(t, L"-x");  // stopping mid-press releases the key
+        t.wait(100);
+        EXPECT_OUT(t, L"");
+    }
+    {
+        Rig t(L"f8 = toggle: w");
+        t.tap(L"f8");
+        EXPECT_OUT(t, L"+w");
+        t.wait(500);
+        t.tap(L"f8");
+        EXPECT_OUT(t, L"-w");
+    }
+    {
+        Rig t(L"f9 = toggle: turbo@100: click");
+        t.tap(L"f9");
+        t.wait(10);
+        EXPECT_OUT(t, L"+lbutton -lbutton +lbutton");
+        t.tap(L"f9");
+        EXPECT_OUT(t, L"-lbutton");
+        t.wait(100);
+        EXPECT_OUT(t, L"");
+    }
+}
+
+void testScopes() {
+    Rig t(L"a = b\n[app:game.exe]\na = c\n[profile:work]\na = d\n[global]\nf1 = profile:work");
+    t.tap(L"a");
+    EXPECT_OUT(t, L"+b -b");
+    t.engine.setApp(L"game.exe");
+    t.tap(L"a");
+    EXPECT_OUT(t, L"+c -c");
+    t.engine.setApp(L"other.exe");
+    t.tap(L"f1");  // switch profile from a key
+    t.tap(L"a");
+    EXPECT_OUT(t, L"+d -d");
+    t.engine.setApp(L"game.exe");
+    t.tap(L"a");
+    EXPECT_OUT(t, L"+c -c");  // a rule for the focused app beats a profile rule
+}
+
+void testPause() {
+    Rig t(L"f9 = x\nctrl+alt+f12 = do:pause");
+    t.down(L"lctrl");
+    t.down(L"lalt");
+    EXPECT(t.tap(L"f12"));
+    EXPECT(t.engine.paused());
+    t.up(L"lalt");
+    t.up(L"lctrl");
+    t.take();
+    EXPECT(!t.tap(L"f9"));  // paused: every ordinary rule is off
+    EXPECT_OUT(t, L"");
+    t.down(L"lctrl");
+    t.down(L"lalt");
+    EXPECT(t.tap(L"f12"));  // ...but the pause key still works
+    EXPECT(!t.engine.paused());
+    t.up(L"lalt");
+    t.up(L"lctrl");
+    t.take();
+    EXPECT(t.tap(L"f9"));
+    EXPECT_OUT(t, L"+x -x");
+}
+
+void testConfigErrors() {
+    auto cfg = parseConfig(L"a = b\nfoo = bar\nf1 = wait:abc\n[nonsense]\nc = d\n[global]\nf2 = toggle: a b\nlbutton = a");
+    EXPECT(cfg->rules.size() == 1);
+    EXPECT(cfg->errors.size() == 5);
+    EXPECT(!cfg->errors.empty() && cfg->errors[0].rfind(L"line 2:", 0) == 0);
+
+    std::wstring def = utf8ToWide(kDefaultConfig, sizeof(kDefaultConfig) - 1);
+    cfg = parseConfig(def);
+    for (const std::wstring& e : cfg->errors) wprintf(L"  default config: %ls\n", e.c_str());
+    EXPECT(cfg->errors.empty());
+    EXPECT(cfg->rules.size() == 1);
+
+    // Switch on every commented-out example and make sure each one is valid.
+    std::wstring all;
+    size_t start = 0;
+    while (start < def.size()) {
+        size_t end = def.find(L'\n', start);
+        if (end == std::wstring::npos) end = def.size();
+        std::wstring line = def.substr(start, end - start);
+        if (line.size() > 2 && line[0] == L'#' && line[1] == L' ' && line[2] != L' ' &&
+            (line[2] == L'[' || line.find(L" = ") != std::wstring::npos))
+            line = line.substr(2);
+        all += line + L"\n";
+        start = end + 1;
+    }
+    cfg = parseConfig(all);
+    for (const std::wstring& e : cfg->errors) wprintf(L"  default config examples: %ls\n", e.c_str());
+    EXPECT(cfg->errors.empty());
+    EXPECT(cfg->rules.size() > 30);
+}
+
+// The window edits keyforge.conf through ConfDoc, one line at a time.
+void testConfDoc() {
+    std::wstring def = utf8ToWide(kDefaultConfig, sizeof(kDefaultConfig) - 1);
+    ConfDoc doc;
+    doc.parse(def);
+    EXPECT(doc.text() == def);  // untouched text survives exactly
+
+    std::vector<DocRule> rules = doc.rules();
+    int on = 0;
+    const DocRule* upRule = nullptr;
+    const DocRule* layerRule = nullptr;
+    for (const DocRule& r : rules) {
+        on += r.enabled;
+        if (r.trigger == L"up" && r.section == L"global") upRule = &r;
+        if (r.trigger == L"i") layerRule = &r;
+    }
+    EXPECT(rules.size() > 30);
+    EXPECT(on == 1);  // only the pause hotkey
+    EXPECT(upRule && upRule->action == L"down down" && upRule->note == L"one press becomes two presses");
+    EXPECT(layerRule && layerRule->section == L"layer:nav" && layerRule->headerCommented);
+    if (!upRule || !layerRule) return;
+
+    // Ticking examples switches them on, including the section header they sit under.
+    doc.setEnabled(*upRule, true);
+    doc.setEnabled(*layerRule, true);
+    auto cfg = parseConfig(doc.text());
+    EXPECT(cfg->errors.empty());
+    EXPECT(cfg->rules.size() == 3);
+    EXPECT(cfg->layers.size() == 1 && cfg->rules.back().layer == 0);
+
+    doc.add(L"global", L"f4", L"x*3", L"mine");
+    doc.add(L"app:game.exe press:20", L"up", L"down*2", L"");
+    cfg = parseConfig(doc.text());
+    EXPECT(cfg->errors.empty());
+    EXPECT(cfg->rules.size() == 5);
+    EXPECT(cfg->rules.back().app == 0 && !cfg->rules.back().act.steps->empty());
+
+    rules = doc.rules();
+    const DocRule* mine = nullptr;
+    for (const DocRule& r : rules)
+        if (r.note == L"mine") mine = &r;
+    EXPECT(mine && mine->enabled && mine->section == L"global");
+    if (!mine) return;
+    DocRule copy = *mine;
+    doc.update(copy, L"global", L"f4", L"\"hi\"", L"mine");
+    doc.setEnabled(copy, false);
+    cfg = parseConfig(doc.text());
+    EXPECT(cfg->errors.empty() && cfg->rules.size() == 4);
+    for (const DocRule& r : doc.rules())
+        if (r.note == L"mine") {
+            EXPECT(!r.enabled && r.action == L"\"hi\"");
+            doc.remove(r);
+            break;
+        }
+    for (const DocRule& r : doc.rules()) EXPECT(r.note != L"mine");
+
+    EXPECT(ConfDoc::validate(L"global", L"f1", L"esc").empty());
+    EXPECT(!ConfDoc::validate(L"global", L"f1", L"nosuchkey").empty());
+    EXPECT(!ConfDoc::validate(L"global", L"", L"esc").empty());
+
+    // Every form the dialog can produce reads back as the same form.
+    const ActionForm forms[] = {
+        {AkKey, L"ctrl+c", 0},    {AkRepeat, L"down", 2},     {AkText, L"C:\\new \"x\"", 0},
+        {AkTurbo, L"click", 30},  {AkToggle, L"w", 0},        {AkToggleTurbo, L"click", 15},
+        {AkDisable, L"", 0},      {AkRun, L"C:\\Program Files\\a.exe", 0},
+        {AkLayer, L"nav", 0},     {AkProfile, L"gaming", 0},  {AkPause, L"", 0},
+        {AkCustom, L"a wait:50 b", 0},
+    };
+    for (const ActionForm& f : forms) {
+        std::wstring text = buildAction(f);
+        ActionForm back = classifyAction(text);
+        check(back.kind == f.kind && back.value == f.value && back.number == f.number, __FILE__, __LINE__,
+              L"action round trip: " + text);
+        check(ConfDoc::validate(L"global", L"f1", text).empty(), __FILE__, __LINE__, L"action is valid: " + text);
+    }
+    EXPECT(classifyAction(L"down down").kind == AkRepeat && classifyAction(L"down down").number == 2);
+    EXPECT(buildTrigger(classifyTrigger(L"tap:capslock")) == L"tap:capslock");
+    EXPECT(classifyTrigger(L"j&k").kind == TkChord);
+    EXPECT(describeTrigger(L"ctrl+alt+f12") == L"Ctrl + Alt + F12");
+    EXPECT(describeAction(L"down*2") == L"Press Down 2 times");
+}
+
+// ---------------------------------------------------------------- live probe
+
+int64_t qpcUs() {
+    LARGE_INTEGER f, c;
+    QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&c);
+    return (int64_t)((double)c.QuadPart * 1e6 / (double)f.QuadPart);
+}
+
+std::atomic<int64_t> g_seenF23{0};
+std::atomic<int> g_leakedF24{0};
+HHOOK g_probeHook;
+
+LRESULT CALLBACK probeHook(int code, WPARAM wp, LPARAM lp) {
+    if (code == HC_ACTION) {
+        const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
+        bool down = !(k->flags & LLKHF_UP);
+        if (k->vkCode == VK_F23 && down) g_seenF23 = qpcUs();
+        if (k->vkCode == VK_F24) ++g_leakedF24;
+    }
+    return CallNextHookEx(g_probeHook, code, wp, lp);
+}
+
+DWORD WINAPI probeThread(void* ready) {
+    g_probeHook = SetWindowsHookExW(WH_KEYBOARD_LL, probeHook, GetModuleHandleW(nullptr), 0);
+    SetEvent((HANDLE)ready);
+    MSG msg;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
+    return 0;
+}
+
+void sendKey(WORD vk, bool down) {
+    INPUT in{};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = vk;
+    in.ki.dwFlags = down ? 0 : KEYEVENTF_KEYUP;
+    SendInput(1, &in, sizeof(in));
+}
+
+// The probe's hook is installed before KeyForge starts, so KeyForge sits in front of it: the
+// probe should never see F24 (swallowed) and should see the F23 KeyForge generates instead.
+int probe(const wchar_t* exe, const wchar_t* conf) {
+    HANDLE ready = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    CreateThread(nullptr, 0, probeThread, ready, 0, nullptr);
+    WaitForSingleObject(ready, INFINITE);
+
+    std::wstring cmd = std::wstring(L"\"") + exe + L"\" --no-elevate --config \"" + conf + L"\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        wprintf(L"could not start %ls\n", exe);
+        return 1;
+    }
+    Sleep(1500);
+
+    std::vector<int64_t> latency;
+    int missed = 0;
+    for (int i = 0; i < 40; ++i) {
+        g_seenF23 = 0;
+        int64_t t0 = qpcUs();
+        sendKey(VK_F24, true);
+        for (int spin = 0; spin < 200 && !g_seenF23; ++spin) Sleep(1);
+        if (g_seenF23) latency.push_back(g_seenF23 - t0);
+        else ++missed;
+        sendKey(VK_F24, false);
+        Sleep(15);
+    }
+
+    if (HWND w = FindWindowW(L"KeyForgeTray", nullptr)) PostMessageW(w, WM_CLOSE, 0, 0);
+    if (WaitForSingleObject(pi.hProcess, 3000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 0);
+
+    std::sort(latency.begin(), latency.end());
+    wprintf(L"remapped %zu/40, missed %d, F24 events that leaked through: %d\n", latency.size(), missed, g_leakedF24.load());
+    if (!latency.empty())
+        wprintf(L"latency (send F24 -> F23 visible): min %lld us, median %lld us, max %lld us\n", latency.front(),
+                latency[latency.size() / 2], latency.back());
+    return missed == 0 && g_leakedF24 == 0 ? 0 : 1;
+}
+
+// ---------------------------------------------------------------- game probe
+
+// Reads the keyboard the two ways games do, and counts how many separate F23 presses each
+// one notices: raw input (every event is delivered) and polling the key state once per
+// frame (anything that starts and ends between two polls is invisible).
+int g_rawPresses = 0;
+bool g_rawDown = false;
+
+LRESULT CALLBACK gameWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_INPUT) {
+        RAWINPUT raw{};
+        UINT size = sizeof(raw);
+        if (GetRawInputData((HRAWINPUT)lp, RID_INPUT, &raw, &size, sizeof(RAWINPUTHEADER)) != (UINT)-1 &&
+            raw.header.dwType == RIM_TYPEKEYBOARD && raw.data.keyboard.VKey == VK_F23) {
+            bool down = !(raw.data.keyboard.Flags & RI_KEY_BREAK);
+            if (down && !g_rawDown) ++g_rawPresses;
+            g_rawDown = down;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int gameProbe(const wchar_t* exe, const wchar_t* conf) {
+    WNDCLASSW wc{};
+    wc.lpfnWndProc = gameWndProc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"KeyForgeGameProbe";
+    RegisterClassW(&wc);
+    HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"probe", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
+    RAWINPUTDEVICE rid{1, 6, RIDEV_INPUTSINK, hwnd};  // keyboard, delivered even without focus
+    RegisterRawInputDevices(&rid, 1, sizeof(rid));
+
+    std::wstring cmd = std::wstring(L"\"") + exe + L"\" --no-elevate --tray --config \"" + conf + L"\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi)) {
+        wprintf(L"could not start %ls\n", exe);
+        return 1;
+    }
+    Sleep(1500);
+
+    const int trials = 10;
+    const int frameUs[2] = {16667, 33333};  // 60 and 30 frames per second
+    int polled[2] = {0, 0};
+    for (int i = 0; i < trials; ++i) {
+        bool was[2] = {false, false};
+        int64_t start = qpcUs(), next[2] = {start, start + 5000};
+        bool released = false;
+        sendKey(VK_F24, true);
+        while (qpcUs() - start < 700000) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
+            int64_t now = qpcUs();
+            if (!released && now - start > 60000) sendKey(VK_F24, false), released = true;
+            for (int f = 0; f < 2; ++f) {
+                if (now < next[f]) continue;
+                next[f] += frameUs[f];
+                bool down = (GetAsyncKeyState(VK_F23) & 0x8000) != 0;
+                if (down && !was[f]) ++polled[f];
+                was[f] = down;
+            }
+            Sleep(1);
+        }
+    }
+
+    if (HWND w = FindWindowW(L"KeyForgeTray", nullptr)) PostMessageW(w, WM_CLOSE, 0, 0);
+    if (WaitForSingleObject(pi.hProcess, 3000) != WAIT_OBJECT_0) TerminateProcess(pi.hProcess, 0);
+
+    int want = trials * 2;
+    wprintf(L"each of %d key presses should produce 2 presses (%d in total)\n", trials, want);
+    wprintf(L"  raw input            saw %d\n", g_rawPresses);
+    wprintf(L"  polling at 60 fps    saw %d\n", polled[0]);
+    wprintf(L"  polling at 30 fps    saw %d\n", polled[1]);
+    return g_rawPresses == want && polled[0] == want && polled[1] == want ? 0 : 1;
+}
+
+}  // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    if (argc >= 3 && !wcscmp(argv[1], L"--check")) {
+        auto cfg = loadConfigFile(argv[2]);
+        if (!cfg) return wprintf(L"cannot read %ls\n", argv[2]), 2;
+        for (const std::wstring& e : cfg->errors) wprintf(L"%ls\n", e.c_str());
+        wprintf(L"%zu rules, %zu problems\n", cfg->rules.size(), cfg->errors.size());
+        return cfg->errors.empty() ? 0 : 1;
+    }
+    if (argc >= 4 && !wcscmp(argv[1], L"--probe")) return probe(argv[2], argv[3]);
+    if (argc >= 4 && !wcscmp(argv[1], L"--gameprobe")) return gameProbe(argv[2], argv[3]);
+
+    testRemapping();
+    testModifiers();
+    testMacros();
+    testTapHold();
+    testDoubleTap();
+    testChords();
+    testTurboAndToggle();
+    testScopes();
+    testPause();
+    testConfigErrors();
+    testConfDoc();
+    wprintf(L"%d checks, %d failed\n", g_checks, g_failed);
+    return g_failed ? 1 : 0;
+}
