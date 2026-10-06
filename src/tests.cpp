@@ -535,14 +535,33 @@ void testConfDoc() {
         {AkTurbo, L"click", 30},  {AkToggle, L"w", 0},        {AkToggleTurbo, L"click", 15},
         {AkDisable, L"", 0},      {AkRun, L"C:\\Program Files\\a.exe", 0},
         {AkLayer, L"nav", 0},     {AkProfile, L"gaming", 0},  {AkPause, L"", 0},
-        {AkCustom, L"a wait:50 b", 0},
+        {AkCustom, L"a wait:50 b", 0}, {AkRepeat, L"down", 3, 80},
+        {AkCustom, L"a wait:50 b", 0, 55},
     };
     for (const ActionForm& f : forms) {
         std::wstring text = buildAction(f);
         ActionForm back = classifyAction(text);
-        check(back.kind == f.kind && back.value == f.value && back.number == f.number, __FILE__, __LINE__,
+        check(back.kind == f.kind && back.value == f.value && back.number == f.number &&
+                  back.pressMs == f.pressMs,
+              __FILE__, __LINE__,
               L"action round trip: " + text);
         check(ConfDoc::validate(L"global", L"f1", text).empty(), __FILE__, __LINE__, L"action is valid: " + text);
+    }
+    EXPECT(ConfDoc::validate(L"global", L"f1", L"press:80 down*2").empty());
+    EXPECT(!ConfDoc::validate(L"global", L"f1", L"press:80 down").empty());
+    EXPECT(!ConfDoc::validate(L"global", L"f1", L"press:1001 down*2").empty());
+    EXPECT(describeAction(L"press:80 down*2") == L"Press Down 2 times (80 ms presses)");
+
+    auto timed = parseConfig(L"[settings]\npress_ms = 25\n[global]\nf1 = press:80 down*2\nf2 = down*2\n");
+    EXPECT(timed->errors.empty() && timed->rules.size() == 2);
+    if (timed->rules.size() == 2) {
+        for (size_t i = 0; i < timed->rules.size(); ++i) {
+            std::vector<int> waits;
+            for (const Step& step : *timed->rules[i].act.steps)
+                if (step.type == Step::Wait) waits.push_back(step.a);
+            EXPECT(waits.size() == 3);
+            for (int wait : waits) EXPECT(wait == (i == 0 ? 80 : 25));
+        }
     }
     EXPECT(classifyAction(L"down down").kind == AkRepeat && classifyAction(L"down down").number == 2);
     EXPECT(buildTrigger(classifyTrigger(L"tap:capslock")) == L"tap:capslock");

@@ -268,9 +268,18 @@ struct Parser {
 
     bool parseAction(std::wstring text, const Section& sec, Action& act) {
         int hz = cfg.turboHz;
+        int rulePressMs = -1;
         for (;;) {
             std::wstring lt = lower(text);
-            if (startsWith(lt, L"toggle:")) {
+            if (startsWith(lt, L"press:")) {
+                if (rulePressMs >= 0)
+                    return error(L"press timing can only be specified once"), false;
+                size_t end = lt.find_first_of(L" \t\r\n");
+                std::wstring value = lt.substr(6, end == std::wstring::npos ? end : end - 6);
+                if (!parseInt(value, rulePressMs) || rulePressMs < 0 || rulePressMs > 1000)
+                    return error(L"press timing must be from 0 to 1000 ms, e.g. press:80"), false;
+                text = end == std::wstring::npos ? L"" : trim(text.substr(end));
+            } else if (startsWith(lt, L"toggle:")) {
                 act.toggle = true;
                 text = trim(text.substr(7));
             } else if (startsWith(lt, L"turbo:")) {
@@ -292,13 +301,13 @@ struct Parser {
 
         std::wstring first = lower(toks[0]);
         if (first == L"none") {
-            if (toks.size() > 1 || act.turbo || act.toggle)
+            if (toks.size() > 1 || act.turbo || act.toggle || rulePressMs >= 0)
                 return error(L"\"none\" must be the whole action"), false;
             act.kind = Action::Block;
             return true;
         }
         if (startsWith(first, L"layer:")) {
-            if (toks.size() > 1 || act.turbo)
+            if (toks.size() > 1 || act.turbo || rulePressMs >= 0)
                 return error(L"layer:name must be the whole action"), false;
             std::wstring name = first.substr(6);
             if (name.empty()) return error(L"layer needs a name"), false;
@@ -318,7 +327,13 @@ struct Parser {
             protos.push_back(std::move(p));
         }
 
+        if (rulePressMs >= 0 && act.turbo)
+            return error(L"press timing cannot be combined with turbo"), false;
+        if (rulePressMs >= 0 && taps == 0)
+            return error(L"press timing only applies to generated key presses"), false;
         if (!act.turbo && protos.size() == 1 && protos[0].type == Proto::Tap && protos[0].count == 1) {
+            if (rulePressMs >= 0)
+                return error(L"press timing only applies to repeated or multi-step key presses"), false;
             act.kind = Action::Hold;
             act.holdKeys = protos[0].keys;
             return true;
@@ -327,7 +342,7 @@ struct Parser {
             return error(L"toggle: works with a single key or shortcut, a layer, or turbo:"), false;
 
         act.kind = Action::Sequence;
-        int press = sec.pressMs >= 0 ? sec.pressMs : cfg.pressMs;
+        int press = rulePressMs >= 0 ? rulePressMs : sec.pressMs >= 0 ? sec.pressMs : cfg.pressMs;
         if (act.turbo) {
             act.periodUs = 1000000 / hz;
             // Turbo splits each period evenly between held and released, so a game that

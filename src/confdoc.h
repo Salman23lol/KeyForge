@@ -60,6 +60,7 @@ struct ActionForm {
     int kind = AkKey;
     std::wstring value;
     int number = 0;  // AkRepeat: times, turbo kinds: presses per second (0 = the default rate)
+    int pressMs = -1;  // generated key press duration and gap; -1 = inherit
 };
 
 TriggerForm classifyTrigger(const std::wstring& trigger);

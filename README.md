@@ -21,8 +21,9 @@ leaves KeyForge running; click the tray icon to bring the window back, right-cli
 ## The window
 
 The window lists every rule with a checkbox. The bundled examples are all there, switched
-off: tick one to use it. The only rule on by default is `ctrl+alt+f12`, which pauses and
-resumes KeyForge; the big button at the top does the same.
+off: tick one to use it. Find rules by trigger, action, app or note with the search field.
+The only rule on by default is `ctrl+alt+f12`, which pauses and resumes KeyForge; the button
+at the top does the same.
 
 **Add rule** asks three things:
 
@@ -31,8 +32,9 @@ resumes KeyForge; the big button at the top does the same.
 - **KeyForge will** - send a key, press it several times, type text, repeat it while held,
   open a program, and so on. **Custom action** takes anything from the Actions table below.
 - **Only in** - everywhere, or one program (running programs are in the list).
-
-Tick **For games** for rules that send more than one press in a game (see Games).
+- **Press timing (ms)** - for repeated keys and custom sequences, leave blank to inherit the
+  section setting, enter `0` for instant presses, or choose `1`-`1000` ms. Each value controls
+  how long a generated key stays down and the gap before the next press.
 
 Double-click a rule to edit it. Every change is saved straight away and applies immediately.
 
@@ -65,6 +67,7 @@ Each rule is one line, `trigger = action`. `#` starts a comment.
 | `esc` | Becomes that key. Holding and releasing follow the real key. |
 | `ctrl+shift+t` | Becomes that shortcut. |
 | `down down` or `down*2` | Several presses, one after another. |
+| `press:80 down*2` | Presses Down twice, holding each for 80 ms with an 80 ms gap. |
 | `a wait:50 b` | A macro; `wait:` is in milliseconds. |
 | `"some text"` | Types the text. `\n` is Enter, `\t` is Tab, `\"` is a quote. |
 | `down:lshift` / `up:lshift` | Presses or releases a key without the other half. |
@@ -137,7 +140,8 @@ Four things to know:
   leaves 40 ms before the next. `keyforge_tests --gameprobe` measures this: with `press_ms = 0`
   a reader polling at 60 fps saw 0 of 20 generated presses, with 20 ms a 30 fps reader saw
   half, with 40 ms both saw all 20. For one game that needs more, put its rules in a section
-  with `press:80`, or tick **Extra slow presses** in the rule dialog. Turbo is separate: it
+  with `press:80`, or set a repeated/custom action's **Press timing (ms)** in the rule dialog.
+  A rule-level value overrides both the section value and `press_ms`. Turbo is separate: it
   always holds the key for half of each repeat period.
 - **Check the game uses the key.** Minecraft, for one, has nothing bound to the arrow keys
   by default, so `up = down down` changes nothing you can see there until Down is bound.

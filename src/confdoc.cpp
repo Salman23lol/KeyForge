@@ -285,9 +285,25 @@ std::wstring describeTrigger(const std::wstring& trigger) {
 
 ActionForm classifyAction(const std::wstring& action) {
     ActionForm f;
-    std::wstring text = textTrim(action);
+    std::wstring original = textTrim(action), text = original;
+    int pressMs = -1;
+    auto customOriginal = [&] {
+        f.kind = AkCustom, f.value = original, f.number = 0, f.pressMs = -1;
+        return f;
+    };
+    if (startsWith(textLower(text), L"press:")) {
+        size_t end = text.find_first_of(L" \t\r\n");
+        if (end == std::wstring::npos) return customOriginal();
+        std::wstring value = text.substr(6, end - 6);
+        wchar_t* parsedEnd = nullptr;
+        long parsed = wcstol(value.c_str(), &parsedEnd, 10);
+        if (value.empty() || *parsedEnd || parsed < 0 || parsed > 1000) return customOriginal();
+        pressMs = (int)parsed;
+        text = textTrim(text.substr(end));
+    }
+    f.pressMs = pressMs;
     auto custom = [&] {
-        f.kind = AkCustom, f.value = textTrim(action), f.number = 0;
+        f.kind = AkCustom, f.value = text, f.number = 0, f.pressMs = pressMs;
         return f;
     };
 
@@ -349,6 +365,7 @@ ActionForm classifyAction(const std::wstring& action) {
 std::wstring buildAction(const ActionForm& f) {
     std::wstring v = textTrim(f.value), key = textLower(v);
     std::wstring rate = f.number > 0 ? L"turbo@" + std::to_wstring(f.number) + L": " : L"turbo: ";
+    std::wstring action;
     auto quoted = [&] {
         std::wstring q = L"\"";
         for (wchar_t c : v) {
@@ -358,50 +375,59 @@ std::wstring buildAction(const ActionForm& f) {
         return q + L"\"";
     };
     switch (f.kind) {
-        case AkKey: return key;
-        case AkRepeat: return f.number > 1 ? key + L"*" + std::to_wstring(f.number) : key;
-        case AkText: return quoted();
-        case AkTurbo: return rate + key;
-        case AkToggle: return L"toggle: " + key;
-        case AkToggleTurbo: return L"toggle: " + rate + key;
-        case AkDisable: return L"none";
-        case AkRun: return L"run:" + quoted();
-        case AkLayer: return L"layer:" + key;
-        case AkProfile: return L"profile:" + key;
-        case AkPause: return L"do:pause";
+        case AkKey: action = key; break;
+        case AkRepeat: action = f.number > 1 ? key + L"*" + std::to_wstring(f.number) : key; break;
+        case AkText: action = quoted(); break;
+        case AkTurbo: action = rate + key; break;
+        case AkToggle: action = L"toggle: " + key; break;
+        case AkToggleTurbo: action = L"toggle: " + rate + key; break;
+        case AkDisable: action = L"none"; break;
+        case AkRun: action = L"run:" + quoted(); break;
+        case AkLayer: action = L"layer:" + key; break;
+        case AkProfile: action = L"profile:" + key; break;
+        case AkPause: action = L"do:pause"; break;
+        default: action = v; break;
     }
-    return v;
+    return f.pressMs >= 0 ? L"press:" + std::to_wstring(f.pressMs) + L" " + action : action;
 }
 
 std::wstring describeAction(const std::wstring& action) {
     ActionForm f = classifyAction(action);
     std::wstring keys = prettyKeys(f.value);
     std::wstring rate = f.number > 0 ? L" (" + std::to_wstring(f.number) + L" per second)" : L"";
+    std::wstring description;
     switch (f.kind) {
-        case AkKey: return L"Send " + keys;
-        case AkRepeat: return L"Press " + keys + L" " + std::to_wstring(f.number) + L" times";
-        case AkText: return L"Type \"" + f.value + L"\"";
-        case AkTurbo: return L"Repeat " + keys + L" while held" + rate;
-        case AkToggle: return L"Hold " + keys + L" until pressed again";
-        case AkToggleTurbo: return L"Auto-repeat " + keys + L", on/off" + rate;
-        case AkDisable: return L"Nothing (key disabled)";
-        case AkRun: return L"Open " + f.value;
-        case AkLayer: return L"Layer \"" + f.value + L"\" while held";
-        case AkProfile: return L"Switch to profile \"" + f.value + L"\"";
-        case AkPause: return L"Pause / resume KeyForge";
+        case AkKey: description = L"Send " + keys; break;
+        case AkRepeat: description = L"Press " + keys + L" " + std::to_wstring(f.number) + L" times"; break;
+        case AkText: description = L"Type \"" + f.value + L"\""; break;
+        case AkTurbo: description = L"Repeat " + keys + L" while held" + rate; break;
+        case AkToggle: description = L"Hold " + keys + L" until pressed again"; break;
+        case AkToggleTurbo: description = L"Auto-repeat " + keys + L", on/off" + rate; break;
+        case AkDisable: description = L"Nothing (key disabled)"; break;
+        case AkRun: description = L"Open " + f.value; break;
+        case AkLayer: description = L"Layer \"" + f.value + L"\" while held"; break;
+        case AkProfile: description = L"Switch to profile \"" + f.value + L"\""; break;
+        case AkPause: description = L"Pause / resume KeyForge"; break;
+        default: description = f.value; break;
     }
-    return f.value;
+    if (f.pressMs >= 0) description += L" (" + std::to_wstring(f.pressMs) + L" ms presses)";
+    return description;
 }
 
 std::wstring describeSection(const std::wstring& section) {
     std::wstring where;
-    bool slow = false;
+    int pressMs = -1;
     for (const std::wstring& tok : splitTokens(ConfDoc::normalizeSection(section))) {
-        if (startsWith(tok, L"press:")) slow = true;
+        if (startsWith(tok, L"press:")) {
+            std::wstring value = tok.substr(6);
+            bool digits = !value.empty();
+            for (wchar_t c : value) digits = digits && c >= L'0' && c <= L'9';
+            if (digits) pressMs = _wtoi(value.c_str());
+        }
         else if (tok != L"global") where += (where.empty() ? L"" : L" ") + tok;
     }
     if (where.empty()) where = L"Everywhere";
-    return slow ? where + L" (slow presses)" : where;
+    return pressMs >= 0 ? where + L" (" + std::to_wstring(pressMs) + L" ms default)" : where;
 }
 
 }  // namespace kf

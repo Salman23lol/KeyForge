@@ -20,9 +20,9 @@ namespace {
 
 enum {
     IDC_PAUSE = 200, IDC_PROFILE_LABEL, IDC_PROFILE, IDC_ADMIN, IDC_LIST, IDC_ADD, IDC_EDIT, IDC_DELETE,
-    IDC_FILE, IDC_STATUS, IDC_DRIVER,
+    IDC_FILE, IDC_STATUS, IDC_DRIVER, IDC_TITLE, IDC_SUBTITLE, IDC_SEARCH,
     IDE_TRIGKIND = 300, IDE_TRIGKEYS, IDE_TRIGREC, IDE_ACTKIND, IDE_VALLABEL, IDE_VALUE, IDE_VALBTN,
-    IDE_NUMLABEL, IDE_NUM, IDE_SECTION, IDE_SLOW, IDE_NOTE, IDE_ERROR,
+    IDE_NUMLABEL, IDE_NUM, IDE_SECTION, IDE_PRESSLABEL, IDE_PRESS, IDE_PRESSHELP, IDE_NOTE, IDE_ERROR,
 };
 
 const wchar_t kMainClass[] = L"KeyForgeWindow";
@@ -52,11 +52,12 @@ const wchar_t* const kCommonKeys[] = {
     L"volumeup", L"volumedown", L"mute", L"playpause", L"nexttrack", L"prevtrack",
 };
 
-HWND g_main, g_list;
-HFONT g_font;
+HWND g_main, g_list, g_search;
+HFONT g_font, g_titleFont;
 int g_dpi = 96;
 ConfDoc g_doc;
 std::vector<DocRule> g_rules;
+std::vector<int> g_visibleRules;
 bool g_filling = false;
 bool g_toldTray = false;
 
@@ -80,8 +81,8 @@ std::wstring textOf(HWND h) {
 std::wstring textOf(HWND parent, int id) { return textOf(GetDlgItem(parent, id)); }
 
 int selectedRule() {
-    int i = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
-    return i >= 0 && i < (int)g_rules.size() ? i : -1;
+    int row = ListView_GetNextItem(g_list, -1, LVNI_SELECTED);
+    return row >= 0 && row < (int)g_visibleRules.size() ? g_visibleRules[row] : -1;
 }
 
 bool saveAndReload() {
@@ -109,6 +110,22 @@ int comboIndex(HWND dlg, int id) { return (int)SendDlgItemMessageW(dlg, id, CB_G
 
 bool valueIsKey(int kind) {
     return kind == AkKey || kind == AkRepeat || kind == AkTurbo || kind == AkToggle || kind == AkToggleTurbo;
+}
+
+bool canSetPressTiming(HWND dlg) {
+    int kind = comboIndex(dlg, IDE_ACTKIND);
+    return kind == AkCustom ||
+           (kind == AkRepeat && GetDlgItemInt(dlg, IDE_NUM, nullptr, FALSE) > 1);
+}
+
+void updatePressTimingField(HWND dlg) {
+    BOOL valid = FALSE;
+    int repeats = GetDlgItemInt(dlg, IDE_NUM, &valid, FALSE);
+    bool enabled = comboIndex(dlg, IDE_ACTKIND) == AkCustom || (valid && repeats > 1);
+    EnableWindow(GetDlgItem(dlg, IDE_PRESS), enabled);
+    SetDlgItemTextW(dlg, IDE_PRESSHELP,
+                    enabled ? L"Blank uses the section timing; 0 is instant; 1-1000 controls press and gap."
+                            : L"Available for repeated keys and custom sequences.");
 }
 
 void stopRecording() {
@@ -182,6 +199,7 @@ void updateActionFields(HWND dlg) {
         SetDlgItemTextW(dlg, IDE_NUMLABEL, number);
         if (GetDlgItemInt(dlg, IDE_NUM, nullptr, FALSE) == 0) SetDlgItemInt(dlg, IDE_NUM, kind == AkRepeat ? 2 : 20, FALSE);
     }
+    updatePressTimingField(dlg);
 }
 
 void browseForProgram(HWND dlg) {
@@ -208,30 +226,21 @@ BOOL CALLBACK addRunningApp(HWND w, LPARAM lp) {
     return TRUE;
 }
 
-// Takes the "press:N" part out of a section name; returns whether there was one.
-bool stripPress(std::wstring& section) {
-    std::wstring out;
-    bool found = false;
-    size_t start = 0;
-    while (start < section.size()) {
-        size_t end = section.find(L' ', start);
-        if (end == std::wstring::npos) end = section.size();
-        std::wstring tok = section.substr(start, end - start);
-        if (tok.rfind(L"press:", 0) == 0) found = true;
-        else if (!tok.empty()) out += (out.empty() ? L"" : L" ") + tok;
-        start = end + 1;
-    }
-    section = out;
-    return found;
-}
-
 bool acceptRule(HWND dlg) {
     TriggerForm tf{comboIndex(dlg, IDE_TRIGKIND), textOf(dlg, IDE_TRIGKEYS)};
     ActionForm af{comboIndex(dlg, IDE_ACTKIND), textOf(dlg, IDE_VALUE), (int)GetDlgItemInt(dlg, IDE_NUM, nullptr, FALSE)};
     std::wstring section = ConfDoc::normalizeSection(textOf(dlg, IDE_SECTION));
     if (section == L"everywhere") section = L"global";
-    stripPress(section);
-    if (IsDlgButtonChecked(dlg, IDE_SLOW)) section += L" press:80";
+    std::wstring press = textOf(dlg, IDE_PRESS);
+    if (canSetPressTiming(dlg) && !press.empty()) {
+        BOOL valid = FALSE;
+        UINT value = GetDlgItemInt(dlg, IDE_PRESS, &valid, FALSE);
+        if (!valid || value > 1000) {
+            SetDlgItemTextW(dlg, IDE_ERROR, L"Press timing must be a whole number from 0 to 1000 ms.");
+            return false;
+        }
+        af.pressMs = (int)value;
+    }
     section = ConfDoc::normalizeSection(section);
 
     std::wstring error;
@@ -265,6 +274,9 @@ LRESULT CALLBACK editProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
                         stopRecording();
                         updateActionFields(dlg);
                     }
+                    return 0;
+                case IDE_NUM:
+                    if (HIWORD(wp) == EN_CHANGE) updatePressTimingField(dlg);
                     return 0;
                 case IDOK:
                     stopRecording();
@@ -301,7 +313,7 @@ bool editRule(const DocRule* existing) {
     g_ed = &st;
 
     DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU, ex = WS_EX_DLGMODALFRAME;
-    RECT rc{0, 0, S(560), S(392)};
+    RECT rc{0, 0, S(640), S(500)};
     AdjustWindowRectEx(&rc, style, FALSE, ex);
     RECT owner;
     GetWindowRect(g_main, &owner);
@@ -311,7 +323,7 @@ bool editRule(const DocRule* existing) {
                                         owner.top + (owner.bottom - owner.top - h) / 2, w, h, g_main, nullptr,
                                         GetModuleHandleW(nullptr), nullptr);
 
-    const int m = S(16), labelW = S(128), fx = m + labelW, row = S(36), ctl = S(26), fieldW = S(290), btnW = S(104);
+    const int m = S(20), labelW = S(142), fx = m + labelW, row = S(36), ctl = S(26), fieldW = S(340), btnW = S(104);
     int y = m;
     auto label = [&](const wchar_t* text, int id = -1) {
         HWND l = make(dlg, L"STATIC", text, 0, id);
@@ -347,20 +359,23 @@ bool editRule(const DocRule* existing) {
     make(dlg, L"COMBOBOX", L"", editable, IDE_SECTION);
     place(dlg, IDE_SECTION, fx, y, fieldW + S(8) + btnW, S(300));
     y += row;
-    make(dlg, L"BUTTON", L"Extra slow presses (80 ms), for games that still miss them", BS_AUTOCHECKBOX | WS_TABSTOP, IDE_SLOW);
-    place(dlg, IDE_SLOW, fx, y, fieldW + S(8) + btnW, ctl);
+    label(L"Press timing (ms)");
+    make(dlg, L"EDIT", L"", WS_TABSTOP | ES_NUMBER, IDE_PRESS, WS_EX_CLIENTEDGE);
+    place(dlg, IDE_PRESS, fx, y, S(86), ctl);
+    make(dlg, L"STATIC", L"", 0, IDE_PRESSHELP);
+    place(dlg, IDE_PRESSHELP, fx + S(98), y + S(4), fieldW + S(8) + btnW - S(98), ctl);
     y += row;
     label(L"Note");
     make(dlg, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, IDE_NOTE, WS_EX_CLIENTEDGE);
     place(dlg, IDE_NOTE, fx, y, fieldW + S(8) + btnW, ctl);
     y += row;
     make(dlg, L"STATIC", L"", 0, IDE_ERROR);
-    place(dlg, IDE_ERROR, m, y, S(560) - 2 * m, S(36));
+    place(dlg, IDE_ERROR, m, y, S(640) - 2 * m, S(36));
     y += S(40);
     make(dlg, L"BUTTON", existing ? L"Save" : L"Add rule", BS_DEFPUSHBUTTON | WS_TABSTOP, IDOK);
-    place(dlg, IDOK, S(560) - m - 2 * btnW - S(8), y, btnW, S(30));
+    place(dlg, IDOK, S(640) - m - 2 * btnW - S(8), y, btnW, S(30));
     make(dlg, L"BUTTON", L"Cancel", WS_TABSTOP, IDCANCEL);
-    place(dlg, IDCANCEL, S(560) - m - btnW, y, btnW, S(30));
+    place(dlg, IDCANCEL, S(640) - m - btnW, y, btnW, S(30));
 
     for (const wchar_t* k : kTrigKinds) SendDlgItemMessageW(dlg, IDE_TRIGKIND, CB_ADDSTRING, 0, (LPARAM)k);
     for (const wchar_t* k : kActKinds) SendDlgItemMessageW(dlg, IDE_ACTKIND, CB_ADDSTRING, 0, (LPARAM)k);
@@ -382,13 +397,13 @@ bool editRule(const DocRule* existing) {
     }
     if ((af.kind == AkTurbo || af.kind == AkToggleTurbo) && af.number == 0)
         af.number = app::config() ? app::config()->turboHz : 20;
-    CheckDlgButton(dlg, IDE_SLOW, stripPress(section) ? BST_CHECKED : BST_UNCHECKED);
     section = ConfDoc::normalizeSection(section);
     SendDlgItemMessageW(dlg, IDE_TRIGKIND, CB_SETCURSEL, tf.kind, 0);
     SetDlgItemTextW(dlg, IDE_TRIGKEYS, tf.keys.c_str());
     SendDlgItemMessageW(dlg, IDE_ACTKIND, CB_SETCURSEL, af.kind, 0);
     SetDlgItemTextW(dlg, IDE_VALUE, af.value.c_str());
     if (af.number > 0) SetDlgItemInt(dlg, IDE_NUM, af.number, FALSE);
+    if (af.pressMs >= 0) SetDlgItemInt(dlg, IDE_PRESS, af.pressMs, FALSE);
     SetDlgItemTextW(dlg, IDE_SECTION, section == L"global" ? L"Everywhere" : section.c_str());
     updateActionFields(dlg);
 
@@ -414,23 +429,31 @@ bool editRule(const DocRule* existing) {
 
 void fillList() {
     int keep = selectedRule();
+    std::wstring filter = textLower(textTrim(textOf(g_main, IDC_SEARCH)));
     g_filling = true;
     SendMessageW(g_list, WM_SETREDRAW, FALSE, 0);
     ListView_DeleteAllItems(g_list);
+    g_visibleRules.clear();
     for (int i = 0; i < (int)g_rules.size(); ++i) {
         const DocRule& r = g_rules[i];
         std::wstring cells[4] = {describeTrigger(r.trigger), describeAction(r.action), describeSection(r.section), r.note};
+        std::wstring searchable = textLower(cells[0] + L" " + cells[1] + L" " + cells[2] + L" " + cells[3]);
+        if (!filter.empty() && searchable.find(filter) == std::wstring::npos) continue;
+        int row = (int)g_visibleRules.size();
+        g_visibleRules.push_back(i);
         LVITEMW item{};
         item.mask = LVIF_TEXT;
-        item.iItem = i;
+        item.iItem = row;
         item.pszText = cells[0].data();
         ListView_InsertItem(g_list, &item);
-        for (int c = 1; c < 4; ++c) ListView_SetItemText(g_list, i, c, cells[c].data());
-        ListView_SetCheckState(g_list, i, r.enabled);
+        for (int c = 1; c < 4; ++c) ListView_SetItemText(g_list, row, c, cells[c].data());
+        ListView_SetCheckState(g_list, row, r.enabled);
     }
-    if (keep >= 0 && keep < (int)g_rules.size()) {
-        ListView_SetItemState(g_list, keep, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
-        ListView_EnsureVisible(g_list, keep, FALSE);
+    for (int row = 0; keep >= 0 && row < (int)g_visibleRules.size(); ++row) {
+        if (g_visibleRules[row] != keep) continue;
+        ListView_SetItemState(g_list, row, LVIS_SELECTED | LVIS_FOCUSED, LVIS_SELECTED | LVIS_FOCUSED);
+        ListView_EnsureVisible(g_list, row, FALSE);
+        break;
     }
     SendMessageW(g_list, WM_SETREDRAW, TRUE, 0);
     g_filling = false;
@@ -443,8 +466,7 @@ void updateButtons() {
 }
 
 void updateHeader() {
-    SetDlgItemTextW(g_main, IDC_PAUSE, app::paused() ? L"KeyForge is PAUSED  -  click to switch on"
-                                                    : L"KeyForge is ON  -  click to pause");
+    SetDlgItemTextW(g_main, IDC_PAUSE, app::paused() ? L"Resume KeyForge" : L"Pause KeyForge");
     auto cfg = app::config();
     bool manyProfiles = cfg && cfg->profiles.size() > 1;
     HWND combo = GetDlgItem(g_main, IDC_PROFILE);
@@ -462,8 +484,9 @@ void updateHeader() {
     if (cfg && !cfg->errors.empty())
         status = std::to_wstring(cfg->errors.size()) + L" problem(s) in the config file - click here for details.";
     else
-        status = std::to_wstring(on) + L" of " + std::to_wstring(g_rules.size()) +
-                 L" rules on. " +
+        status = L"Showing " + std::to_wstring(g_visibleRules.size()) + L" of " +
+                 std::to_wstring(g_rules.size()) + L" rules; " + std::to_wstring(on) +
+                 L" enabled overall. " +
                  (app::driverState() == app::DriverOn ? L"Driver mode: keys are sent as a real keyboard. "
                                                       : L"Standard mode. ") +
                  L"Closing this window keeps KeyForge running in the tray.";
@@ -474,12 +497,15 @@ void layout() {
     RECT rc;
     GetClientRect(g_main, &rc);
     int w = rc.right, h = rc.bottom, m = S(12);
-    place(g_main, IDC_PAUSE, m, m, S(270), S(32));
-    place(g_main, IDC_PROFILE_LABEL, m + S(286), m + S(8), S(50), S(22));
-    place(g_main, IDC_PROFILE, m + S(336), m + S(4), S(150), S(300));
-    place(g_main, IDC_ADMIN, w - m - S(180), m, S(180), S(32));
-    place(g_main, IDC_DRIVER, w - m - S(180) - (app::elevated() ? 0 : S(188)), m, S(180), S(32));
-    int top = m + S(44), bottom = h - S(84);
+    place(g_main, IDC_TITLE, m, m, S(260), S(30));
+    place(g_main, IDC_SUBTITLE, m, m + S(30), S(370), S(22));
+    place(g_main, IDC_PAUSE, m, m + S(58), S(270), S(34));
+    place(g_main, IDC_PROFILE_LABEL, m + S(286), m + S(66), S(50), S(22));
+    place(g_main, IDC_PROFILE, m + S(336), m + S(62), S(150), S(300));
+    place(g_main, IDC_ADMIN, w - m - S(180), m + S(58), S(180), S(34));
+    place(g_main, IDC_DRIVER, w - m - S(180) - (app::elevated() ? 0 : S(188)), m + S(58), S(180), S(34));
+    place(g_main, IDC_SEARCH, m, m + S(104), w - 2 * m, S(30));
+    int top = m + S(144), bottom = h - S(84);
     MoveWindow(g_list, m, top, w - 2 * m, bottom - top, TRUE);
     int by = h - S(74);
     place(g_main, IDC_ADD, m, by, S(120), S(32));
@@ -518,6 +544,9 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_CREATE: {
             g_main = hwnd;
+            make(hwnd, L"STATIC", L"KeyForge", 0, IDC_TITLE);
+            SendMessageW(GetDlgItem(hwnd, IDC_TITLE), WM_SETFONT, (WPARAM)g_titleFont, TRUE);
+            make(hwnd, L"STATIC", L"Small changes to your keyboard, right when you need them.", 0, IDC_SUBTITLE);
             make(hwnd, L"BUTTON", L"", WS_TABSTOP, IDC_PAUSE);
             make(hwnd, L"STATIC", L"Profile", 0, IDC_PROFILE_LABEL);
             make(hwnd, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, IDC_PROFILE);
@@ -529,6 +558,8 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                           WS_EX_CLIENTEDGE);
             ListView_SetExtendedListViewStyle(g_list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
             SetWindowTheme(g_list, L"Explorer", nullptr);
+            g_search = make(hwnd, L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, IDC_SEARCH, WS_EX_CLIENTEDGE);
+            SendMessageW(g_search, EM_SETCUEBANNER, TRUE, (LPARAM)L"Find a trigger, action, app, or note");
             const wchar_t* titles[4] = {L"When I", L"KeyForge will", L"Only in", L"Note"};
             const int widths[4] = {210, 290, 150, 200};
             for (int c = 0; c < 4; ++c) {
@@ -550,12 +581,19 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         case WM_GETMINMAXINFO: {
             MINMAXINFO* mm = (MINMAXINFO*)lp;
-            mm->ptMinTrackSize = {S(700), S(380)};
+            mm->ptMinTrackSize = {S(900), S(460)};
             return 0;
         }
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case IDC_PAUSE: app::togglePause(); break;
+                case IDC_SEARCH:
+                    if (HIWORD(wp) == EN_CHANGE) {
+                        fillList();
+                        updateHeader();
+                        updateButtons();
+                    }
+                    break;
                 case IDC_PROFILE:
                     if (HIWORD(wp) == CBN_SELCHANGE) app::setProfile((int)SendMessageW((HWND)lp, CB_GETCURSEL, 0, 0));
                     break;
@@ -576,10 +614,11 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (hdr->code == LVN_ITEMCHANGED && !g_filling) {
                 const NMLISTVIEW* lv = (const NMLISTVIEW*)lp;
                 if ((lv->uChanged & LVIF_STATE) && ((lv->uNewState ^ lv->uOldState) & LVIS_STATEIMAGEMASK) &&
-                    lv->iItem >= 0 && lv->iItem < (int)g_rules.size()) {
+                    lv->iItem >= 0 && lv->iItem < (int)g_visibleRules.size()) {
+                    int rule = g_visibleRules[lv->iItem];
                     bool on = (lv->uNewState & LVIS_STATEIMAGEMASK) == INDEXTOSTATEIMAGEMASK(2);
-                    if (on != g_rules[lv->iItem].enabled) {
-                        g_doc.setEnabled(g_rules[lv->iItem], on);
+                    if (on != g_rules[rule].enabled) {
+                        g_doc.setEnabled(g_rules[rule], on);
                         saveAndReload();
                     }
                 }
@@ -593,7 +632,9 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_CTLCOLORSTATIC:
             SetBkMode((HDC)wp, TRANSPARENT);
-            if (GetDlgCtrlID((HWND)lp) == IDC_STATUS && app::config() && !app::config()->errors.empty())
+            if (GetDlgCtrlID((HWND)lp) == IDC_TITLE)
+                SetTextColor((HDC)wp, GetSysColor(COLOR_HIGHLIGHT));
+            else if (GetDlgCtrlID((HWND)lp) == IDC_STATUS && app::config() && !app::config()->errors.empty())
                 SetTextColor((HDC)wp, RGB(190, 40, 30));
             return (LRESULT)GetSysColorBrush(COLOR_BTNFACE);
         case WM_CLOSE:
@@ -604,7 +645,9 @@ LRESULT CALLBACK mainProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_DESTROY:
-            g_main = g_list = nullptr;
+            g_main = g_list = g_search = nullptr;
+            if (g_titleFont) DeleteObject(g_titleFont), g_titleFont = nullptr;
+            if (g_font) DeleteObject(g_font), g_font = nullptr;
             return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -616,6 +659,10 @@ void createMainWindow() {
     NONCLIENTMETRICSW ncm{sizeof(ncm)};
     SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
     g_font = CreateFontIndirectW(&ncm.lfMessageFont);
+    LOGFONTW title = ncm.lfMessageFont;
+    title.lfHeight = MulDiv(title.lfHeight, 5, 4);
+    title.lfWeight = FW_BOLD;
+    g_titleFont = CreateFontIndirectW(&title);
 
     WNDCLASSW wc{};
     wc.hInstance = inst;
@@ -629,7 +676,7 @@ void createMainWindow() {
     wc.lpszClassName = kEditClass;
     RegisterClassW(&wc);
 
-    int w = S(960), h = S(580);
+    int w = S(1040), h = S(660);
     CreateWindowExW(0, kMainClass, L"KeyForge", WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
                     (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h, nullptr,
                     nullptr, inst, nullptr);
