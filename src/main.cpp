@@ -3,7 +3,8 @@
 // reloading.
 //
 // Threads:
-//   UI thread      tray icon, menu, the window (gui.cpp), config file watching, foreground app
+//   UI thread      tray icon, menu, the window (webui.cpp or gui.cpp), config file watching,
+//                  foreground app
 //   engine thread  owns the keyboard hook and the Engine; nothing else touches the Engine
 //   worker thread  continues macros after their first wait
 #include <windows.h>
@@ -12,6 +13,7 @@
 #include <mmsystem.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <string>
 
@@ -52,11 +54,15 @@ HANDLE g_engineReady, g_wake;
 std::atomic<bool> g_quit{false};
 std::atomic<bool> g_processInjected{false};
 std::atomic<HWND> g_captureTarget{nullptr};  // set while the window is recording a key
+std::atomic<unsigned> g_captureSeq{0};       // goes up each time a recording starts or is cancelled
 
 // UI-thread state.
 std::wstring g_exePath, g_confPath;
 bool g_customConf = false;
 bool g_trayOnly = false;
+bool g_classic = false;   // use the classic window: --classic, or WebView2 did not start
+bool g_devTools = false;
+std::wstring g_pagePath;  // --page: show this file in the web window, not the built-in page
 std::shared_ptr<const Config> g_cfg;
 ULONGLONG g_confStamp = 0;
 int g_reloadTries = 0;
@@ -73,10 +79,18 @@ UINT g_taskbarCreated;
 // from the engine and from other programs until it has been released again.
 bool captureKey(uint16_t vk, bool down) {
     static bool held[256];
+    static bool left[256];  // still down from the recording before this one
     static int heldCount = 0;
     static uint8_t mods = 0;
+    static unsigned seq = 0;
     HWND target = g_captureTarget.load(std::memory_order_relaxed);
     if (!target && heldCount == 0) return false;
+    // A window that records again straight away does so while the keys of the last shortcut
+    // are still down. Letting go of those is not a modifier tapped on its own.
+    if (unsigned now = g_captureSeq.load(std::memory_order_relaxed); now != seq) {
+        seq = now;
+        memcpy(left, held, sizeof(left));
+    }
 
     uint8_t cls = modClassOf(vk);
     if (down) {
@@ -90,10 +104,11 @@ bool captureKey(uint16_t vk, bool down) {
         }
     } else {
         if (!held[vk]) return false;  // went down before recording started
-        held[vk] = false;
+        bool leftover = left[vk];
+        held[vk] = left[vk] = false;
         --heldCount;
         if (cls) mods &= ~cls;
-        if (!cls || !target) {
+        if (!cls || !target || leftover) {
             if (heldCount == 0) mods = 0;
             return true;
         }
@@ -318,7 +333,7 @@ bool loadConfig(bool announce) {
     g_cfg = cfg;
     g_out.useDriver = cfg->useDriver;
     PostThreadMessageW(g_engineTid, TM_CONFIG, 0, (LPARAM) new std::shared_ptr<const Config>(cfg));
-    gui::refresh();
+    ui::refresh();
 
     if (!cfg->errors.empty()) {
         std::wstring text = cfg->errors[0];
@@ -333,26 +348,12 @@ bool loadConfig(bool announce) {
 
 // ---------------------------------------------------------------- system integration
 
-bool autostartEnabled() {
-    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"KeyForge", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
-           ERROR_SUCCESS;
-}
-
-void setAutostart(bool on) {
-    HKEY key;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
-    if (on) {
-        std::wstring cmd = L"\"" + g_exePath + L"\" --tray";
-        RegSetValueExW(key, L"KeyForge", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
-    } else {
-        RegDeleteValueW(key, L"KeyForge");
-    }
-    RegCloseKey(key);
-}
-
 std::wstring restartArgs() {
     std::wstring args = L"--restart";
     if (g_trayOnly) args += L" --tray";
+    if (g_classic) args += L" --classic";
+    if (g_devTools) args += L" --devtools";
+    if (!g_pagePath.empty()) args += L" --page \"" + g_pagePath + L"\"";
     if (g_customConf) args += L" --config \"" + g_confPath + L"\"";
     return args;
 }
@@ -386,7 +387,7 @@ void showMenu() {
     }
     AppendMenuW(menu, MF_STRING, ID_FOLDER, L"Open folder");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING | (autostartEnabled() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
+    AppendMenuW(menu, MF_STRING | (app::autostart() ? MF_CHECKED : 0), ID_AUTOSTART, L"Start with Windows");
     if (!app::elevated()) AppendMenuW(menu, MF_STRING, ID_ADMIN, L"Restart as administrator");
     if (app::driverState() == app::DriverMissing) AppendMenuW(menu, MF_STRING, ID_DRIVER, L"Install game driver...");
     if (app::driverState() == app::DriverOn) AppendMenuW(menu, MF_STRING, ID_DRIVER, L"Remove game driver...");
@@ -407,15 +408,18 @@ void onCommand(UINT id) {
         return;
     }
     switch (id) {
-        case ID_OPEN: gui::show(); break;
+        case ID_OPEN: ui::show(); break;
         case ID_ENABLED: app::togglePause(); break;
         case ID_EDIT: app::editFile(); break;
         case ID_RELOAD:
             if (!loadConfig(true)) balloon(L"KeyForge", L"Could not read keyforge.conf.", true);
             break;
         case ID_PROBLEMS: app::showProblems(g_hwnd); break;
-        case ID_FOLDER: ShellExecuteW(nullptr, L"open", g_confPath.substr(0, g_confPath.find_last_of(L'\\')).c_str(), nullptr, nullptr, SW_SHOWNORMAL); break;
-        case ID_AUTOSTART: setAutostart(!autostartEnabled()); break;
+        case ID_FOLDER: app::openFolder(); break;
+        case ID_AUTOSTART:
+            app::setAutostart(!app::autostart());
+            ui::refresh();
+            break;
         case ID_ADMIN: app::restartAsAdmin(); break;
         case ID_DRIVER: app::installDriver(g_hwnd); break;
         case ID_EXIT: DestroyWindow(g_hwnd); break;
@@ -426,17 +430,17 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case UM_TRAY:
             if (LOWORD(lp) == WM_RBUTTONUP || LOWORD(lp) == WM_CONTEXTMENU) showMenu();
-            else if (LOWORD(lp) == WM_LBUTTONUP) gui::show();
+            else if (LOWORD(lp) == WM_LBUTTONUP) ui::show();
             return 0;
         case UM_SHOW:
-            gui::show();
+            ui::show();
             return 0;
         case UM_STATE: {
             bool profileChanged = g_profile != (int)lp;
             g_paused = wp != 0;
             g_profile = (int)lp;
             updateTray();
-            gui::refresh();
+            ui::refresh();
             if (profileChanged && g_cfg && g_cfg->notifications && g_profile < (int)g_cfg->profiles.size())
                 balloon(L"KeyForge", L"Profile: " + g_cfg->profiles[g_profile], false);
             return 0;
@@ -493,8 +497,31 @@ HICON icon() { return g_iconOn; }
 bool reload(bool announce) { return loadConfig(announce); }
 void togglePause() { PostThreadMessageW(g_engineTid, TM_PAUSE, 2, 0); }
 void setProfile(int index) { PostThreadMessageW(g_engineTid, TM_PROFILE, (WPARAM)index, 0); }
-void capture(HWND target) { g_captureTarget = target; }
+void capture(HWND target) {
+    ++g_captureSeq;
+    g_captureTarget = target;
+}
 void notify(const std::wstring& text) { balloon(L"KeyForge", text, false); }
+bool devTools() { return g_devTools; }
+const std::wstring& pagePath() { return g_pagePath; }
+void quit() { DestroyWindow(g_hwnd); }
+
+bool autostart() {
+    return RegGetValueW(HKEY_CURRENT_USER, kRunKey, L"KeyForge", RRF_RT_REG_SZ, nullptr, nullptr, nullptr) ==
+           ERROR_SUCCESS;
+}
+
+void setAutostart(bool on) {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRunKey, 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return;
+    if (on) {
+        std::wstring cmd = L"\"" + g_exePath + L"\" --tray";
+        RegSetValueExW(key, L"KeyForge", 0, REG_SZ, (const BYTE*)cmd.c_str(), (DWORD)((cmd.size() + 1) * sizeof(wchar_t)));
+    } else {
+        RegDeleteValueW(key, L"KeyForge");
+    }
+    RegCloseKey(key);
+}
 
 bool elevated() {
     HANDLE token;
@@ -561,6 +588,11 @@ void editFile() {
     ShellExecuteW(nullptr, nullptr, L"notepad.exe", (L"\"" + g_confPath + L"\"").c_str(), nullptr, SW_SHOWNORMAL);
 }
 
+void openFolder() {
+    ShellExecuteW(nullptr, L"open", g_confPath.substr(0, g_confPath.find_last_of(L'\\')).c_str(), nullptr, nullptr,
+                  SW_SHOWNORMAL);
+}
+
 void showProblems(HWND owner) {
     if (!g_cfg) return;
     std::wstring text;
@@ -586,7 +618,45 @@ std::wstring exeNameOf(HWND window) {
     return name;
 }
 
+std::vector<std::wstring> runningApps() {
+    std::vector<std::wstring> names;
+    EnumWindows(
+        [](HWND w, LPARAM lp) -> BOOL {
+            if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || GetWindowTextLengthW(w) == 0) return TRUE;
+            if (GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
+            std::wstring exe = exeNameOf(w);
+            if (!exe.empty() && exe != L"keyforge.exe") ((std::vector<std::wstring>*)lp)->push_back(std::move(exe));
+            return TRUE;
+        },
+        (LPARAM)&names);
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
+}
+
 }  // namespace app
+
+namespace ui {
+
+void show() {
+    if (!g_classic && !webui::show()) g_classic = true;
+    if (g_classic) gui::show();
+}
+
+// Only one of the two has a window; the other ignores the call.
+void refresh() {
+    webui::refresh();
+    gui::refresh();
+}
+
+bool translate(MSG* msg) { return gui::translate(msg); }
+
+void useClassic() {
+    g_classic = true;
+    gui::show();
+}
+
+}  // namespace ui
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     wchar_t exe[MAX_PATH * 2];
@@ -601,6 +671,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (!wcscmp(argv[i], L"--restart")) restart = true;
             else if (!wcscmp(argv[i], L"--no-elevate")) noElevate = true;  // tests, or by choice
             else if (!wcscmp(argv[i], L"--tray")) trayOnly = true;  // started with Windows: stay out of the way
+            else if (!wcscmp(argv[i], L"--classic")) g_classic = true;  // the Win32 window, not the web one
+            else if (!wcscmp(argv[i], L"--devtools")) g_devTools = true;  // F12 and Inspect in the web window
+            else if (!wcscmp(argv[i], L"--page") && i + 1 < argc) g_pagePath = argv[++i];  // for working on the page
             else if (!wcscmp(argv[i], L"--config") && i + 1 < argc) g_confPath = argv[++i], g_customConf = true;
         }
         LocalFree(argv);
@@ -676,7 +749,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         balloon(L"KeyForge", L"Could not read keyforge.conf.", true);
     }
     reportForegroundApp();
-    if (g_hook && !trayOnly) gui::show();
+    if (g_hook && !trayOnly) ui::show();
     HWINEVENTHOOK winEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, foregroundChanged, 0, 0,
                                              WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
@@ -696,12 +769,13 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         MSG msg;
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
             if (msg.message == WM_QUIT) running = false;
-            if (gui::translate(&msg)) continue;
+            if (ui::translate(&msg)) continue;
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
 
+    webui::close();
     if (winEvent) UnhookWinEvent(winEvent);
     if (handles) FindCloseChangeNotification(watch);
     PostThreadMessageW(g_engineTid, TM_QUIT, 0, 0);

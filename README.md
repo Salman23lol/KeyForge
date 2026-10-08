@@ -2,8 +2,9 @@
 
 A small, fast keyboard remapper for Windows, written in C++ on plain Win32. It sits in the
 system tray, intercepts keys with a low-level keyboard hook before any program sees them,
-and sends replacements with `SendInput`. One 260 KB exe, about 2 MB of RAM, no installer and
-no runtime to install.
+and sends replacements with `SendInput`. One exe under 1 MB with no installer; in the tray
+it uses a few MB of RAM, and its window is drawn by the WebView2 component that ships with
+Windows.
 
 ## Run it
 
@@ -17,6 +18,11 @@ Building needs the MSVC build tools ("Desktop development with C++").
 
 Starting it opens the KeyForge window and puts an orange "K" in the tray. Closing the window
 leaves KeyForge running; click the tray icon to bring the window back, right-click it to exit.
+
+The window is a web page shown with the WebView2 runtime, which is part of Windows 11 and of
+any up-to-date Windows 10. On a PC without it KeyForge falls back to its classic window,
+which `KeyForge.exe --classic` also gives you. The runtime is only in use while the window is
+open: closed to the tray, KeyForge is back to a couple of megabytes.
 
 ## The window
 
@@ -196,7 +202,17 @@ src/engine.*        what each key event means: rule matching, tap/hold, chords, 
 src/executor.*      runs step lists, including timed macros and turbo
 src/winoutput.*     SendInput
 src/confdoc.*       keyforge.conf as editable text, for the window
-src/gui.cpp         the window and the rule dialog
+src/json.*          the small JSON reader and writer the window's messages use
+ui/index.html       the window: one web page, built into the exe (ui/BRIDGE.md: its messages)
+src/webui.cpp       shows that page in a WebView2 control and answers its messages
+src/keyforge.rc     puts ui/index.html into the exe
+src/gui.cpp         the classic Win32 window and rule dialog (no WebView2, or --classic)
+src/app.h           what the windows and main.cpp know about each other
 src/main.cpp        hook, threads, tray icon, config reloading
 src/tests.cpp       tests (fake keys, fake clock) and the live probe
+third_party/        the WebView2 SDK (headers and static loader) and the Interception driver
 ```
+
+Working on the page: `KeyForge.exe --page ui\index.html --devtools` shows the file from disk
+instead of the built-in copy and leaves F12, Inspect and F5 (reload) switched on, so edits
+show up without rebuilding. `--config <file>` points it at a copy of the config.

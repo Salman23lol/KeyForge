@@ -1,0 +1,121 @@
+# UI bridge
+
+The KeyForge window is one HTML file (`ui/index.html`) shown in a WebView2 control. The page
+and the C++ host talk only through the messages below. The page never touches the disk or
+the network.
+
+## Transport
+
+- Page to host: `window.chrome.webview.postMessage(JSON.stringify(msg))`. Every message is a
+  flat JSON object: a string `cmd` plus string, number or boolean fields. No nesting.
+- Host to page: `PostWebMessageAsJson`; the page listens with
+  `window.chrome.webview.addEventListener('message', e => handle(e.data))`. Every message is
+  an object with a string `type`.
+- When `window.chrome.webview` is missing (the file opened in a normal browser), the page
+  must run against a built-in mock host with sample data, so it can be developed and
+  screenshotted without the app.
+
+## Page to host
+
+| cmd | fields | host does |
+| --- | --- | --- |
+| `ready` | | sends `state` |
+| `toggleRule` | `id`, `enabled` | switches the rule on or off, sends `state` |
+| `saveRule` | `req`, `id` (-1 = new), `section`, `trigger`, `action`, `note` | validates; on success writes it and sends `saveResult` then `state`; on failure only `saveResult` |
+| `validate` | `req`, `section`, `trigger`, `action` | sends `validation` |
+| `deleteRule` | `id` | removes it, sends `state` |
+| `duplicateRule` | `id` | adds a switched-off copy below it, sends `state` |
+| `togglePause` | | pauses or resumes, sends `state` |
+| `setProfile` | `index` | switches profile, sends `state` |
+| `setSetting` | `key`, `value` (string) | writes one `[settings]` value, sends `state` |
+| `record` | | the next key press is captured instead of remapped; sends `captured` |
+| `cancelRecord` | | stops capturing |
+| `browseProgram` | | shows a file picker; sends `browsed` |
+| `setAutostart` | `on` | sets "start with Windows", sends `state` |
+| `installDriver` | | install or remove the game driver (the host asks for confirmation itself) |
+| `restartAdmin` | | restarts KeyForge as administrator |
+| `openConfigFile` | | opens keyforge.conf in Notepad |
+| `openFolder` | | opens the folder holding keyforge.conf |
+| `exit` | | quits KeyForge |
+
+`id` is the rule's `id` from the latest `state`. Ids change whenever `state` is sent, so the
+page must not keep one across a `state` message.
+
+## Host to page
+
+### `state`
+
+Sent after `ready` and after anything changes, including edits made to the file by hand.
+
+```json
+{
+  "type": "state",
+  "version": "1.2",
+  "paused": false,
+  "elevated": true,
+  "autostart": false,
+  "driver": "on | missing | unavailable",
+  "profile": 0,
+  "profiles": ["default", "gaming"],
+  "errors": ["line 12: unknown key \"foo\""],
+  "settings": {
+    "tap_ms": 200, "double_ms": 250, "chord_ms": 40, "press_ms": 40, "turbo_hz": 20,
+    "notifications": true, "use_driver": true, "process_injected": false,
+    "start_profile": "default"
+  },
+  "sections": ["global", "app:notepad.exe", "layer:nav"],
+  "apps": ["chrome.exe", "code.exe"],
+  "rules": [
+    {
+      "id": 31, "enabled": true, "section": "global",
+      "trigger": "up", "action": "down down", "note": "one press becomes two presses",
+      "triggerText": "Up", "actionText": "Press Down 2 times", "whereText": "Everywhere"
+    }
+  ]
+}
+```
+
+- `driver`: `on` = keys go through the driver; `missing` = it can be installed;
+  `unavailable` = the installer was not shipped, so offer nothing.
+- `section` is the config section name: `global`, or parts joined by spaces out of
+  `app:<exe>`, `profile:<name>`, `layer:<name>`, `press:<ms>`.
+- `trigger` and `action` are in the config file's own syntax (see README.md, "Rules").
+  `triggerText`, `actionText` and `whereText` are ready-made descriptions for the list.
+- `apps` are the programs with a window open right now, for the "only in" picker.
+
+### Others
+
+| type | fields | meaning |
+| --- | --- | --- |
+| `saveResult` | `req`, `ok`, `error` | answer to `saveRule`; `error` is a sentence for the user |
+| `validation` | `req`, `error` | answer to `validate`; empty `error` = valid |
+| `captured` | `keys`, `key`, `mods` | answer to `record`: `keys` is `ctrl+shift+f5`, `key` is `f5`, `mods` is `ctrl+shift` (may be empty) |
+| `browsed` | `path` | answer to `browseProgram`; empty if cancelled |
+| `toast` | `text`, `kind` (`info` or `warn`) | a short notice to show |
+
+## Action syntax the page builds
+
+The rule editor writes `action` itself, so it must produce and read back this syntax
+(full details in README.md):
+
+```
+esc                     key, held as long as the trigger is held
+ctrl+shift+t            shortcut
+down*3                  key pressed several times
+"some text"             typed text (\" and \\ escaped)
+wait:50                 pause, milliseconds
+down:lshift  up:lshift  press / release half of a key
+click rclick mclick     mouse buttons (work like keys)
+move:10,-5  scroll:-3  hscroll:2
+run:C:\path\app.exe     open a program, file or URL; quote it when it has spaces, and
+run:"C:\\My Apps\\a.exe"  double the backslashes inside quotes
+layer:nav  profile:gaming  do:pause  do:reload  do:exit  none
+turbo: x   turbo@30: x  repeat while held
+toggle: w               hold until pressed again (also before turbo: and layer:)
+press:80 down down      rule-level prefix: each generated press held 80 ms, 80 ms apart
+```
+
+Steps are separated by spaces. A step-by-step macro is just a sequence of them, and
+"press K and hold it for N ms" is written `down:K wait:N up:K`.
+
+Triggers: `up`, `ctrl+alt+up`, `tap:capslock`, `hold:capslock`, `double:rshift`, `j&k`.

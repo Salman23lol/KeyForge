@@ -34,10 +34,15 @@ public:
              const std::wstring& note, bool enabled = true);
     void update(const DocRule& old, const std::wstring& section, const std::wstring& trigger,
                 const std::wstring& action, const std::wstring& note);
+    void duplicate(const DocRule& r);  // a switched-off copy on the line below
+    // Changes one "key = value" line of [settings], or adds it (and the section) if absent.
+    void setSetting(const std::wstring& key, const std::wstring& value);
 
     // Empty if "trigger = action" is a valid rule in that section, otherwise what is wrong.
     static std::wstring validate(const std::wstring& section, const std::wstring& trigger,
                                  const std::wstring& action);
+    // Empty if "key = value" is a valid [settings] line, otherwise what is wrong.
+    static std::wstring checkSetting(const std::wstring& key, const std::wstring& value);
     static std::wstring normalizeSection(const std::wstring& section);
 
 private:

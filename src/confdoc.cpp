@@ -141,6 +141,20 @@ std::wstring ConfDoc::validate(const std::wstring& section, const std::wstring& 
     return cfg->rules.size() == 1 ? L"" : L"This is not a valid rule.";
 }
 
+std::wstring ConfDoc::checkSetting(const std::wstring& key, const std::wstring& value) {
+    std::wstring k = textLower(textTrim(key)), v = textLower(textTrim(value));
+    // Anything that would not survive as one "key = value" line is turned away here; the
+    // parser then judges the name and the range.
+    const wchar_t* unsafe = L" \t\r\n=#[]\"";
+    if (k.empty() || k.find_first_of(unsafe) != std::wstring::npos) return L"unknown setting \"" + k + L"\"";
+    if (v.empty() || v.find_first_of(unsafe) != std::wstring::npos) return k + L" needs a value without spaces";
+    auto cfg = parseConfig(L"[settings]\n" + k + L" = " + v);
+    if (cfg->errors.empty()) return L"";
+    std::wstring e = cfg->errors[0];
+    size_t colon = e.find(L": ");
+    return colon == std::wstring::npos ? e : e.substr(colon + 2);
+}
+
 std::vector<DocRule> ConfDoc::rules() const {
     struct Sec {
         std::wstring name = L"global";
@@ -246,6 +260,57 @@ void ConfDoc::update(const DocRule& old, const std::wstring& section, const std:
     } else {
         remove(old);
         add(section, trigger, action, note, old.enabled);
+    }
+}
+
+void ConfDoc::duplicate(const DocRule& r) {
+    if (r.line < 0 || r.line >= (int)lines_.size()) return;
+    // Written out afresh rather than copied, so the copy always reads back as a switched-off
+    // rule however the original line was spaced.
+    size_t indent = lines_[r.line].find_first_not_of(L" \t");
+    std::wstring lead = lines_[r.line].substr(0, indent == std::wstring::npos ? 0 : indent);
+    lines_.insert(lines_.begin() + r.line + 1, lead + L"# " + formatRule(r.trigger, r.action, r.note));
+}
+
+void ConfDoc::setSetting(const std::wstring& key, const std::wstring& value) {
+    std::wstring k = textLower(textTrim(key)), v = textLower(textTrim(value));
+    // The parser lets the last line for a key win, so that is the one to change.
+    int header = -1, found = -1, lastSetting = -1;
+    bool inSettings = false;
+    for (int i = 0; i < (int)lines_.size(); ++i) {
+        std::wstring s = textTrim(lines_[i]);
+        if (isHeader(s)) {
+            inSettings = normalizeSection(s.substr(1, s.size() - 2)) == L"settings";
+            if (inSettings) header = lastSetting = i;
+            continue;
+        }
+        if (!inSettings || s.empty() || s[0] == L'#') continue;
+        lastSetting = i;
+        size_t eq = findUnquoted(s, L'=');
+        if (eq != std::wstring::npos && textLower(textTrim(s.substr(0, eq))) == k) found = i;
+    }
+
+    if (found >= 0) {
+        // Only the value is replaced; a comment after it stays in its column when it can.
+        std::wstring& line = lines_[found];
+        size_t start = line.find_first_not_of(L" \t", findUnquoted(line, L'=') + 1);
+        if (start == std::wstring::npos) start = line.size();
+        size_t hash = findUnquoted(line, L'#');
+        std::wstring head = line.substr(0, start) + v;
+        if (hash != std::wstring::npos && hash >= start) {
+            head.resize(head.size() + 1 < hash ? hash : head.size() + 2, L' ');
+            head += line.substr(hash);
+        }
+        line = head;
+    } else if (header >= 0) {
+        lines_.insert(lines_.begin() + lastSetting + 1, k + L" = " + v);
+    } else {
+        // At the end, where it cannot come between existing rules and their section.
+        while (!lines_.empty() && textTrim(lines_.back()).empty()) lines_.pop_back();
+        if (!lines_.empty()) lines_.push_back(L"");
+        lines_.push_back(L"[settings]");
+        lines_.push_back(k + L" = " + v);
+        lines_.push_back(L"");
     }
 }
 

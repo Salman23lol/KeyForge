@@ -3,11 +3,15 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "config.h"
 
-// What the window (gui.cpp) needs from the shell (main.cpp). UI thread only.
+// What the windows (webui.cpp, gui.cpp) need from the shell (main.cpp). UI thread only.
 namespace app {
+
+constexpr wchar_t kVersion[] = L"1.2";
+
 
 const std::wstring& confPath();
 std::shared_ptr<const kf::Config> config();
@@ -29,9 +33,16 @@ enum DriverState {
 DriverState driverState();
 void installDriver(HWND owner);  // installs, or removes if it is already on; asks first
 void editFile();
+void openFolder();               // the folder holding keyforge.conf
+bool autostart();                // "start with Windows"
+void setAutostart(bool on);
+bool devTools();                 // started with --devtools
+const std::wstring& pagePath();  // --page <file>: a page on disk to show; empty = the built-in one
+void quit();
 void showProblems(HWND owner);
 void notify(const std::wstring& text);
 std::wstring exeNameOf(HWND window);  // lower-case "game.exe", empty if unknown
+std::vector<std::wstring> runningApps();  // programs with a window open right now, sorted
 
 // The next key (with the modifiers held at that moment) is swallowed and posted to `target`
 // as gui::UM_CAPTURED instead of being remapped. Null cancels.
@@ -39,12 +50,32 @@ void capture(HWND target);
 
 }  // namespace app
 
+// The window, whichever of the two is in use. main.cpp sends everything through here.
+namespace ui {
+
+void show();
+void refresh();              // config or state changed
+bool translate(MSG* msg);    // keyboard navigation inside the windows
+void useClassic();           // the web window could not start: carry on with the classic one
+
+}  // namespace ui
+
+// The window as a web page in a WebView2 control (webui.cpp).
+namespace webui {
+
+bool show();     // false if WebView2 is not available on this PC
+void refresh();
+void close();    // lets go of the browser; the next show() starts it again
+
+}  // namespace webui
+
+// The classic Win32 window (gui.cpp): the fallback without WebView2, or with --classic.
 namespace gui {
 
 constexpr UINT UM_CAPTURED = WM_APP + 60;  // wParam: virtual key, lParam: modifier classes
 
 void show();
-void refresh();              // config or state changed
-bool translate(MSG* msg);    // keyboard navigation inside the windows
+void refresh();
+bool translate(MSG* msg);
 
 }  // namespace gui

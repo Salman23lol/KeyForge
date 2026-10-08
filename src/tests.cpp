@@ -16,6 +16,7 @@
 #include "default_config.h"
 #include "engine.h"
 #include "executor.h"
+#include "json.h"
 #include "keys.h"
 
 using namespace kf;
@@ -570,6 +571,106 @@ void testConfDoc() {
     EXPECT(describeAction(L"down*2") == L"Press Down 2 times");
 }
 
+// The two changes only the web window makes: copying a rule and writing one setting.
+void testConfDocWindow() {
+    const std::wstring pad(14, L' ');
+    ConfDoc doc;
+    doc.parse(L"# top\n[settings]\ntap_ms = 200" + pad + L"# hold\npress_ms=40\n\n[global]\nup=down down   # twice\n# f1 = esc\n");
+    std::vector<DocRule> rules = doc.rules();
+    EXPECT(rules.size() == 2);
+    if (rules.size() != 2) return;
+
+    // The copy sits on the next line, switched off, whatever the original's spacing.
+    doc.duplicate(rules[0]);
+    rules = doc.rules();
+    EXPECT(rules.size() == 3);
+    if (rules.size() != 3) return;
+    EXPECT(rules[0].enabled && !rules[1].enabled && rules[1].line == rules[0].line + 1);
+    EXPECT(rules[1].trigger == L"up" && rules[1].action == L"down down" && rules[1].note == L"twice");
+    EXPECT(rules[1].section == L"global" && rules[2].trigger == L"f1");
+    doc.duplicate(rules[2]);
+    rules = doc.rules();
+    EXPECT(rules.size() == 4 && !rules.back().enabled && rules.back().trigger == L"f1");
+    EXPECT(parseConfig(doc.text())->rules.size() == 1);
+
+    // An existing setting keeps its line, its spacing and its comment.
+    doc.setSetting(L"tap_ms", L"350");
+    EXPECT(doc.text().find(L"\ntap_ms = 350" + pad + L"# hold\n") != std::wstring::npos);
+    doc.setSetting(L"TAP_MS", L"1234");
+    EXPECT(doc.text().find(L"\ntap_ms = 1234" + pad.substr(1) + L"# hold\n") != std::wstring::npos);
+    doc.setSetting(L"press_ms", L"0");
+    doc.setSetting(L"turbo_hz", L"30");  // a new one goes at the end of the section
+    EXPECT(doc.text().find(L"\npress_ms=0\nturbo_hz = 30\n\n[global]\n") != std::wstring::npos);
+    EXPECT(doc.text().rfind(L"# top\n[settings]\n", 0) == 0);
+    auto cfg = parseConfig(doc.text());
+    EXPECT(cfg->errors.empty() && cfg->tapMs == 1234 && cfg->pressMs == 0 && cfg->turboHz == 30);
+    EXPECT(doc.rules().size() == 4);
+
+    // Without a [settings] section one is added where it cannot capture existing rules.
+    ConfDoc bare;
+    bare.parse(L"up = down\r\n# [layer:nav]\r\n# i = up\r\n");
+    bare.setSetting(L"Notifications", L"FALSE");
+    EXPECT(bare.text() == L"up = down\r\n# [layer:nav]\r\n# i = up\r\n\r\n[settings]\r\nnotifications = false\r\n");
+    EXPECT(bare.rules().size() == 2 && !parseConfig(bare.text())->notifications);
+    bare.setSetting(L"notifications", L"true");
+    EXPECT(bare.rules().size() == 2 && parseConfig(bare.text())->notifications);
+
+    EXPECT(ConfDoc::checkSetting(L"tap_ms", L"200").empty());
+    EXPECT(ConfDoc::checkSetting(L"tap_ms", L"20") == L"tap_ms must be a number from 50 to 2000");
+    EXPECT(!ConfDoc::checkSetting(L"tap_ms", L"abc").empty());
+    EXPECT(ConfDoc::checkSetting(L"press_ms", L"0").empty() && !ConfDoc::checkSetting(L"press_ms", L"1001").empty());
+    EXPECT(ConfDoc::checkSetting(L"use_driver", L"false").empty() && !ConfDoc::checkSetting(L"use_driver", L"maybe").empty());
+    EXPECT(ConfDoc::checkSetting(L"start_profile", L"gaming").empty() && !ConfDoc::checkSetting(L"start_profile", L"").empty());
+    EXPECT(!ConfDoc::checkSetting(L"nosuch", L"1").empty());
+    EXPECT(!ConfDoc::checkSetting(L"tap_ms", L"200\n[global]").empty());
+    EXPECT(!ConfDoc::checkSetting(L"tap_ms = 1\nup", L"down").empty());
+}
+
+// The messages exchanged with the window's page (ui/BRIDGE.md).
+void testJson() {
+    JsonObject m;
+    // (A raw string with escapes in it cannot sit inside EXPECT, which turns its argument into text.)
+    const wchar_t* escaped =
+        LR"J({"cmd":"saveRule","req":7,"id":-1,"on":true,"note":"a \"b\" \\ \/ \u00e9\n\ud83d\ude00","x":null})J";
+    EXPECT(m.parse(escaped));
+    EXPECT(m.str(L"cmd") == L"saveRule" && m.num(L"req") == 7 && m.num(L"id", 5) == -1 && m.flag(L"on"));
+    EXPECT(m.str(L"note") == L"a \"b\" \\ / \x00e9\n\xd83d\xde00");
+    EXPECT(m.has(L"x") && !m.has(L"y") && m.str(L"x", L"d") == L"d" && m.str(L"y", L"d") == L"d" && m.num(L"y", 3) == 3);
+
+    // Types are read leniently, and anything nested is stepped over.
+    EXPECT(m.parse(LR"J( { "id" : "12" , "enabled" : "false", "value": 250, "f": 1.5, "big": 1e3,
+        "nested": {"a":[1,"]}",{}], "b":{}}, "list": [], "after": "ok", "id2": "x", "after": "last" } )J"));
+    EXPECT(m.num(L"id") == 12 && !m.flag(L"enabled", true) && m.str(L"value") == L"250" && m.str(L"f") == L"1.5");
+    EXPECT(m.num(L"big") == 1000 && m.num(L"id2", -1) == -1 && m.flag(L"value") && m.str(L"after") == L"last");
+    EXPECT(m.find(L"nested") && m.find(L"nested")->type == JsonValue::Null);
+    EXPECT(m.parse(L"{}") && !m.has(L"cmd"));
+
+    for (const wchar_t* bad : {L"", L"[1]", L"\"x\"", L"{\"a\":}", L"{\"a\":\"x}", L"{\"a\":1} x", L"{\"a\":\"\\u12\"}",
+                               L"{\"a\":1,}", L"{a:1}", L"{\"a\" 1}", L"{\"a\":[1,2}"})
+        check(!m.parse(bad), __FILE__, __LINE__, std::wstring(L"malformed JSON is refused: ") + bad);
+
+    const wchar_t* quoted = LR"J("a\"b\\c\n\r\t\u0001 \u00e9 \ud83d\ude00 </x>")J";
+    EXPECT(jsonQuote(L"a\"b\\c\n\r\t\x01 \x00e9 \xd83d\xde00 </x>") == quoted);
+
+    JsonWriter w;
+    w.beginObject().str(L"type", L"state").flag(L"paused", false).num(L"profile", 2);
+    w.beginArray(L"profiles").str(nullptr, L"default").str(nullptr, L"gaming").endArray();
+    w.beginObject(L"settings").num(L"tap_ms", 200).flag(L"notifications", true).endObject();
+    w.beginArray(L"rules").beginObject().num(L"id", 31).endObject().beginObject().endObject().endArray();
+    w.beginArray(L"apps").endArray().endObject();
+    EXPECT(w.text() == LR"J({"type":"state","paused":false,"profile":2,"profiles":["default","gaming"],)J"
+                       LR"J("settings":{"tap_ms":200,"notifications":true},"rules":[{"id":31},{}],"apps":[]})J");
+
+    // What is written reads back the same, and `req` is echoed in the type it came in.
+    const std::wstring nasty = L"C:\\new \"x\"\t\x4e2d\x6587 \xd83d\xde00\n# = ]";
+    EXPECT(m.parse(LR"J({"req":"r-1","n":7,"neg":-2.5,"b":true})J"));
+    JsonWriter echo;
+    echo.beginObject().str(L"error", nasty).value(L"req", *m.find(L"req")).value(L"n", *m.find(L"n"));
+    echo.value(L"neg", *m.find(L"neg")).value(L"b", *m.find(L"b")).endObject();
+    EXPECT(echo.text().find(LR"J(,"req":"r-1","n":7,"neg":-2.5,"b":true})J") != std::wstring::npos);
+    EXPECT(m.parse(echo.text()) && m.str(L"error") == nasty && m.num(L"n") == 7);
+}
+
 // ---------------------------------------------------------------- live probe
 
 int64_t qpcUs() {
@@ -749,6 +850,8 @@ int wmain(int argc, wchar_t** argv) {
     testPause();
     testConfigErrors();
     testConfDoc();
+    testConfDocWindow();
+    testJson();
     wprintf(L"%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

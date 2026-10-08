@@ -1,6 +1,7 @@
-// The KeyForge window: the list of rules with on/off checkboxes, and the dialog that adds or
-// edits one rule. Everything it does ends up as a one-line change to keyforge.conf, so the
-// window and hand-editing the file can be mixed freely.
+// The classic KeyForge window, used when WebView2 is missing or with --classic (the usual
+// window is the web page hosted by webui.cpp): the list of rules with on/off checkboxes, and
+// the dialog that adds or edits one rule. Everything it does ends up as a one-line change to
+// keyforge.conf, so the window and hand-editing the file can be mixed freely.
 #include <windows.h>
 
 #include <commctrl.h>
@@ -214,18 +215,6 @@ void browseForProgram(HWND dlg) {
     if (GetOpenFileNameW(&ofn)) SetDlgItemTextW(dlg, IDE_VALUE, path);
 }
 
-BOOL CALLBACK addRunningApp(HWND w, LPARAM lp) {
-    if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) || GetWindowTextLengthW(w) == 0) return TRUE;
-    if (GetWindowLongW(w, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) return TRUE;
-    std::wstring exe = app::exeNameOf(w);
-    if (exe.empty() || exe == L"keyforge.exe") return TRUE;
-    HWND combo = (HWND)lp;
-    std::wstring item = L"app:" + exe;
-    if (SendMessageW(combo, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)item.c_str()) == CB_ERR)
-        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)item.c_str());
-    return TRUE;
-}
-
 bool acceptRule(HWND dlg) {
     TriggerForm tf{comboIndex(dlg, IDE_TRIGKIND), textOf(dlg, IDE_TRIGKEYS)};
     ActionForm af{comboIndex(dlg, IDE_ACTKIND), textOf(dlg, IDE_VALUE), (int)GetDlgItemInt(dlg, IDE_NUM, nullptr, FALSE)};
@@ -384,7 +373,11 @@ bool editRule(const DocRule* existing) {
     SendMessageW(sections, CB_ADDSTRING, 0, (LPARAM)L"Everywhere");
     for (const std::wstring& s : g_doc.sections())
         if (s != L"global") SendMessageW(sections, CB_ADDSTRING, 0, (LPARAM)s.c_str());
-    EnumWindows(addRunningApp, (LPARAM)sections);
+    for (const std::wstring& exe : app::runningApps()) {
+        std::wstring item = L"app:" + exe;
+        if (SendMessageW(sections, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)item.c_str()) == CB_ERR)
+            SendMessageW(sections, CB_ADDSTRING, 0, (LPARAM)item.c_str());
+    }
 
     TriggerForm tf;
     ActionForm af;

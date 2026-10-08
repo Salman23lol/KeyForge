@@ -1,0 +1,5 @@
+// Resources of KeyForge.exe: the window's page. build.bat defines KF_UI_PAGE when
+// ui\index.html exists; without it webui.cpp shows a built-in placeholder instead.
+#ifdef KF_UI_PAGE
+1 RCDATA "ui/index.html"
+#endif
