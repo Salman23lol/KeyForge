@@ -1,24 +1,23 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KeyForge</title>
 <style>
-/* Hallmark · component-scope: app window (rules list · rule editor · settings) · genre: editorial-instrument
- * tone: luxury / precise instrument · theme: custom "Forge" · anchor hue: 55 (warm) · accent: orange, hue 44
- * paper oklch(15.5% 0.008 55) · accent oklch(70% 0.185 44) · display Sitka · body Segoe UI · mono Cascadia Mono
- * states: default · hover · focus · active · disabled · loading · error · success
- * contrast: pass (40–41, token pairs computed) · tokens: pass (48) · icons: one hand-drawn set (30)
- * pre-emit critique: P4 H4 E4 S5 R4 V4
+/* KeyForge window on Audio Chill's design tokens: one icy theme, light and dark.
+ * Light and dark follow prefers-color-scheme; a manual choice (bar button, Settings) wins.
+ * The variables --paper ... --bad are the shared tokens. The --color-* names below are aliases
+ * of them, kept so the rest of this sheet reads the same in both themes.
+ * Fonts: nothing is embedded; the add-on host injects Metrophobic and Red Hat Display later.
  */
 
 /* ------------------------------------------------------------------ tokens */
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  --font-display: "Sitka Display", "Sitka Heading", "Sitka Banner", "Sitka", "Sitka Text", Georgia, serif;
-  --font-body: "Segoe UI Variable Text", "Segoe UI Variable", "Segoe UI", Tahoma, sans-serif;
+  --font-display: 'Metrophobic', 'Red Hat Display', system-ui, sans-serif;
+  --font-body: 'Metrophobic', 'Red Hat Display', system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Lucida Console", monospace;
 
   --text-xs: 0.75rem;     /* 12px  labels, units      */
@@ -36,9 +35,10 @@
   --space-xl: 2.5rem;
   --space-2xl: 4rem;
 
-  --ctl: 2rem;            /* one control height for inputs and buttons */
-  --radius-sm: 4px;
-  --radius-md: 7px;
+  --ctl: 2.125rem;        /* one control height for inputs and buttons */
+  --radius-sm: 12px;
+  --radius-md: 16px;
+  --radius-card: 22px;
   --radius-pill: 999px;
   --gutter: clamp(1.25rem, 3.2vw, 2rem);
 
@@ -53,58 +53,101 @@
   --z-sticky: 200;
   --z-toast: 500;
 
-  /* dark (the hero) */
-  --color-paper: oklch(15.5% 0.008 55);
-  --color-paper-2: oklch(18.5% 0.009 55);
-  --color-paper-3: oklch(22% 0.010 55);
-  --color-cap: oklch(25% 0.011 55);
-  --color-cap-edge: oklch(36% 0.012 55);
-  --color-well: oklch(12.5% 0.008 55);
-  --color-rule: oklch(25% 0.009 55);
-  --color-rule-2: oklch(50% 0.012 55);
-  --color-faint: oklch(63% 0.012 60);
-  --color-muted: oklch(74% 0.012 60);
-  --color-ink: oklch(94% 0.008 75);
-  --color-accent: oklch(70% 0.185 44);
-  --color-accent-2: oklch(76% 0.165 48);
-  --color-accent-text: oklch(74% 0.165 46);
-  --color-accent-ink: oklch(17% 0.03 45);
-  --color-accent-wash: oklch(23% 0.045 46);
-  --color-focus: oklch(90% 0.07 85);
-  --color-danger: oklch(72% 0.17 18);
-  --color-danger-wash: oklch(22% 0.045 18);
-  --color-warn: oklch(82% 0.13 88);
-  --color-warn-wash: oklch(23% 0.035 88);
-  --color-warn-wash-2: oklch(26% 0.045 88);
-  --color-ok: oklch(78% 0.12 152);
-  --color-shadow: oklch(6% 0.01 55 / 0.55);
+  /* light (the default) */
+  --paper: oklch(97.6% .008 230);
+  --paper-2: oklch(94.8% .014 228);
+  --card: oklch(99.5% .004 230);
+  --sunk: oklch(92.2% .018 228);
+  --ink: oklch(23% .045 262);
+  --ink-2: oklch(43% .04 255);
+  --ink-3: oklch(58% .03 250);
+  --rule: oklch(88.5% .02 230);
+  --accent: oklch(64% .15 222);
+  --accent-2: oklch(56% .16 265);
+  --accent-ink: oklch(99% .01 220);
+  --accent-soft: oklch(93% .045 220);
+  --good: oklch(62% .14 165);
+  --warn: oklch(72% .14 75);
+  --bad: oklch(58% .19 22);
+  --color-accent-text: var(--accent-2);
+  --color-focus: var(--accent-2);
+  --color-warn: color-mix(in oklch, var(--warn) 55%, var(--ink));
+  --color-ok: color-mix(in oklch, var(--good) 65%, var(--ink));
+  --shadow-c: oklch(40% .06 250 / .13);
+  --color-shadow: oklch(30% .05 255 / .24);
+
+  /* aliases used by the rules below */
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-paper-3: var(--sunk);
+  --color-cap: var(--card);
+  --color-cap-edge: var(--rule);
+  --color-well: var(--paper-2);
+  --color-rule: var(--rule);
+  --color-rule-2: color-mix(in oklch, var(--ink-3) 50%, var(--rule));
+  --color-faint: var(--ink-3);
+  --color-muted: var(--ink-2);
+  --color-ink: var(--ink);
+  --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+  --color-accent-ink: var(--accent-ink);
+  --color-accent-wash: var(--accent-soft);
+  --color-danger: var(--bad);
+  --color-danger-wash: color-mix(in oklch, var(--bad) 11%, var(--card));
+  --color-warn-wash: color-mix(in oklch, var(--warn) 16%, var(--card));
+  --color-warn-wash-2: color-mix(in oklch, var(--warn) 24%, var(--card));
+  --shadow-card: 0 1px 2px var(--shadow-c), 0 14px 34px -14px var(--shadow-c);
+  --shadow-soft: 0 1px 2px var(--shadow-c);
 }
-:root[data-theme="light"] {
-  color-scheme: light;
-  --color-paper: oklch(96.5% 0.008 75);
-  --color-paper-2: oklch(98.6% 0.005 75);
-  --color-paper-3: oklch(93% 0.010 75);
-  --color-cap: oklch(99% 0.004 75);
-  --color-cap-edge: oklch(74% 0.012 65);
-  --color-well: oklch(99% 0.004 75);
-  --color-rule: oklch(88% 0.010 70);
-  --color-rule-2: oklch(64% 0.012 65);
-  --color-faint: oklch(50% 0.012 60);
-  --color-muted: oklch(42% 0.012 60);
-  --color-ink: oklch(21% 0.012 55);
-  --color-accent: oklch(66% 0.195 44);
-  --color-accent-2: oklch(61% 0.195 42);
-  --color-accent-text: oklch(49% 0.17 40);
-  --color-accent-ink: oklch(17% 0.03 45);
-  --color-accent-wash: oklch(93% 0.035 55);
-  --color-focus: oklch(42% 0.12 40);
-  --color-danger: oklch(48% 0.19 22);
-  --color-danger-wash: oklch(94% 0.03 22);
-  --color-warn: oklch(46% 0.11 75);
-  --color-warn-wash: oklch(93% 0.045 88);
-  --color-warn-wash-2: oklch(90% 0.06 88);
-  --color-ok: oklch(46% 0.12 152);
-  --color-shadow: oklch(30% 0.02 55 / 0.18);
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: oklch(16.5% .03 265);
+  --paper-2: oklch(20% .034 263);
+  --card: oklch(22.5% .036 262);
+  --sunk: oklch(14% .026 265);
+  --ink: oklch(95.5% .012 220);
+  --ink-2: oklch(78% .03 230);
+  --ink-3: oklch(62% .035 240);
+  --rule: oklch(30% .035 260);
+  --accent: oklch(82% .13 215);
+  --accent-2: oklch(74% .12 255);
+  --accent-ink: oklch(18% .04 255);
+  --accent-soft: oklch(32% .065 222);
+  --good: oklch(78% .14 165);
+  --warn: oklch(82% .13 80);
+  --bad: oklch(72% .16 22);
+  --color-accent-text: var(--accent);
+  --color-focus: var(--accent);
+  --color-warn: var(--warn);
+  --color-ok: var(--good);
+  --shadow-c: oklch(4% .03 265 / .45);
+  --color-shadow: oklch(4% .03 265 / .65);
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --paper: oklch(16.5% .03 265);
+    --paper-2: oklch(20% .034 263);
+    --card: oklch(22.5% .036 262);
+    --sunk: oklch(14% .026 265);
+    --ink: oklch(95.5% .012 220);
+    --ink-2: oklch(78% .03 230);
+    --ink-3: oklch(62% .035 240);
+    --rule: oklch(30% .035 260);
+    --accent: oklch(82% .13 215);
+    --accent-2: oklch(74% .12 255);
+    --accent-ink: oklch(18% .04 255);
+    --accent-soft: oklch(32% .065 222);
+    --good: oklch(78% .14 165);
+    --warn: oklch(82% .13 80);
+    --bad: oklch(72% .16 22);
+    --color-accent-text: var(--accent);
+    --color-focus: var(--accent);
+    --color-warn: var(--warn);
+    --color-ok: var(--good);
+    --shadow-c: oklch(4% .03 265 / .45);
+    --color-shadow: oklch(4% .03 265 / .65);
+  }
 }
 
 /* -------------------------------------------------------------------- base */
@@ -112,7 +155,8 @@
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; overflow: clip; }
 body {
-  background: var(--color-paper);
+  background: radial-gradient(70rem 26rem at 12% -12%, color-mix(in oklch, var(--accent) 14%, transparent), transparent 70%), var(--color-paper);
+  background-attachment: fixed;
   color: var(--color-ink);
   font: 400 var(--text-base)/1.45 var(--font-body);
   -webkit-font-smoothing: antialiased;
@@ -138,17 +182,17 @@ button { cursor: pointer; }
 
 .bar {
   display: flex; align-items: center; gap: var(--space-lg);
-  height: 3.25rem; padding-inline: var(--gutter);
-  border-bottom: 1px solid var(--color-rule);
+  height: 3.5rem; padding-inline: var(--gutter);
+  background: var(--card); border-bottom: 1px solid var(--color-rule); box-shadow: var(--shadow-soft);
 }
 .brand { display: flex; align-items: center; gap: var(--space-xs); }
 .mark {
   width: 1.5rem; height: 1.5rem; display: grid; place-items: center;
-  background: var(--color-accent); color: var(--color-accent-ink);
-  border-radius: 5px; box-shadow: inset 0 -3px 0 var(--color-accent-2);
-  font: 700 var(--text-base)/1 var(--font-body); padding-bottom: 2px;
+  background: linear-gradient(140deg, var(--accent), var(--accent-2)); color: var(--accent-ink);
+  border-radius: 9px; box-shadow: var(--shadow-soft);
+  font: 700 var(--text-base)/1 var(--font-body); padding-bottom: 1px;
 }
-.wordmark { font: 400 1.25rem/1 var(--font-display); letter-spacing: -0.01em; }
+.wordmark { font: 400 1.25rem/1 var(--font-display); letter-spacing: -0.005em; }
 
 .tabs { display: flex; align-self: stretch; gap: var(--space-2xs); }
 .tab {
@@ -200,15 +244,15 @@ button { cursor: pointer; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-xs);
   height: var(--ctl); padding: 0 var(--space-sm); white-space: nowrap;
-  background: var(--color-paper-2); color: var(--color-ink);
-  border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm);
+  background: var(--card); color: var(--color-ink);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-pill); box-shadow: var(--shadow-soft);
   transition: background-color var(--dur-micro) var(--ease-out), transform 100ms var(--ease-out);
 }
-.btn:active { transform: translateY(1px); background: var(--color-paper); }
+.btn:active { transform: translateY(1px); background: var(--color-paper-3); }
 .btn[disabled], .btn[aria-disabled="true"] { opacity: 0.5; cursor: not-allowed; }
-.btn--primary { background: var(--color-accent); color: var(--color-accent-ink); border-color: var(--color-accent); font-weight: 600; }
-.btn--primary:active { background: var(--color-accent); }
-.btn--ghost { background: none; border-color: transparent; color: var(--color-muted); padding-inline: var(--space-xs); }
+.btn--primary { background: linear-gradient(140deg, var(--accent), var(--accent-2)); color: var(--color-accent-ink); border-color: transparent; padding-inline: var(--space-md); }
+.btn--primary:active { background: linear-gradient(140deg, var(--accent), var(--accent-2)); filter: brightness(0.95); }
+.btn--ghost { background: none; border-color: transparent; box-shadow: none; color: var(--color-muted); padding-inline: var(--space-sm); }
 .btn--ghost:active { background: var(--color-paper-3); }
 .btn--danger { color: var(--color-danger); }
 .btn--sm { height: 1.625rem; padding-inline: var(--space-xs); font-size: var(--text-sm); }
@@ -223,13 +267,13 @@ button { cursor: pointer; }
 @keyframes spin { to { transform: rotate(1turn); } }
 @media (hover: hover) {
   .btn:hover { background: var(--color-paper-3); }
-  .btn--primary:hover { background: var(--color-accent-2); border-color: var(--color-accent-2); }
+  .btn--primary:hover { background: linear-gradient(140deg, var(--accent), var(--accent-2)); filter: brightness(1.06); }
   .btn--ghost:hover { background: var(--color-paper-3); color: var(--color-ink); }
 }
 
 .iconbtn {
   width: 1.75rem; height: 1.75rem; display: inline-grid; place-items: center; flex: none;
-  background: none; border: 0; border-radius: var(--radius-sm); color: var(--color-faint);
+  background: none; border: 0; border-radius: var(--radius-pill); color: var(--color-faint);
   transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform 100ms var(--ease-out);
 }
 .iconbtn:active { transform: translateY(1px); color: var(--color-ink); }
@@ -240,16 +284,16 @@ button { cursor: pointer; }
 }
 
 .input, .select select, .textarea {
-  height: var(--ctl); width: 100%; min-width: 0; padding: 0 var(--space-xs);
+  height: var(--ctl); width: 100%; min-width: 0; padding: 0 var(--space-sm);
   background: var(--color-well); color: var(--color-ink);
-  border: 1px solid var(--color-rule-2); border-radius: var(--radius-sm);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-pill);
   outline: 2px solid transparent; outline-offset: 1px;
   transition: background-color var(--dur-micro) var(--ease-out);
 }
-.textarea { height: auto; min-height: 4.5rem; padding: var(--space-xs); resize: vertical; line-height: 1.45; display: block; }
+.textarea { height: auto; min-height: 4.5rem; padding: var(--space-xs) var(--space-sm); border-radius: var(--radius-sm); resize: vertical; line-height: 1.45; display: block; }
 .textarea--one { min-height: var(--ctl); padding-block: var(--space-2xs); }
 .input::placeholder, .textarea::placeholder { color: var(--color-faint); opacity: 1; }
-.input:focus-visible, .select select:focus-visible, .textarea:focus-visible { outline-color: var(--color-focus); border-color: var(--color-ink); }
+.input:focus-visible, .select select:focus-visible, .textarea:focus-visible { outline-color: var(--color-focus); border-color: var(--color-focus); }
 .input[disabled], .select select[disabled], .textarea[disabled] { opacity: 0.55; cursor: not-allowed; }
 .input[aria-invalid="true"], .textarea[aria-invalid="true"] { border-color: var(--color-danger); }
 .input--mono, .textarea--mono { font-family: var(--font-mono); font-size: var(--text-sm); }
@@ -259,8 +303,8 @@ button { cursor: pointer; }
 }
 
 .select { position: relative; display: inline-flex; min-width: 0; }
-.select select { appearance: none; padding-right: calc(var(--space-xs) + 1.25rem); cursor: pointer; text-overflow: ellipsis; }
-.select .ic { position: absolute; right: var(--space-xs); top: 50%; margin-top: calc(var(--space-xs) * -1); pointer-events: none; color: var(--color-faint); }
+.select select { appearance: none; padding-right: calc(var(--space-sm) + 1.25rem); cursor: pointer; text-overflow: ellipsis; }
+.select .ic { position: absolute; right: var(--space-sm); top: 50%; margin-top: -0.5rem; pointer-events: none; color: var(--color-faint); }
 
 .switch {
   position: relative; width: 2.125rem; height: 1.25rem; flex: none; padding: 0;
@@ -285,13 +329,14 @@ button { cursor: pointer; }
   .switch:not([disabled]):hover { border-color: var(--color-ink); }
 }
 
-.seg { display: inline-flex; padding: 2px; background: var(--color-well); border: 1px solid var(--color-rule); border-radius: var(--radius-sm); }
+.seg { display: inline-flex; padding: 3px; background: var(--sunk); border: 1px solid var(--color-rule); border-radius: var(--radius-pill); }
 .seg button {
-  height: calc(var(--ctl) - 6px); padding: 0 var(--space-sm); background: none; border: 0; border-radius: 3px;
+  display: inline-flex; align-items: center; gap: var(--space-2xs);
+  height: calc(var(--ctl) - 8px); padding: 0 var(--space-sm); background: none; border: 0; border-radius: var(--radius-pill);
   color: var(--color-muted); white-space: nowrap;
   transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
 }
-.seg button[aria-pressed="true"], .seg button[aria-checked="true"] { background: var(--color-paper-3); color: var(--color-ink); box-shadow: inset 0 -2px 0 var(--color-accent); }
+.seg button[aria-pressed="true"], .seg button[aria-checked="true"] { background: var(--card); color: var(--color-ink); box-shadow: var(--shadow-soft), inset 0 0 0 1px var(--color-rule); }
 .seg button:active { color: var(--color-ink); }
 .seg button[disabled] { opacity: 0.5; cursor: not-allowed; }
 @media (hover: hover) { .seg button:not([disabled]):hover { color: var(--color-ink); } }
@@ -300,14 +345,14 @@ kbd, .cap {
   display: inline-flex; align-items: center; justify-content: center;
   min-width: 1.5rem; height: 1.5rem; padding: 0 var(--space-xs) var(--space-3xs);
   background: var(--color-cap); color: var(--color-ink);
-  border: 1px solid var(--color-cap-edge); border-radius: 5px;
+  border: 1px solid var(--color-cap-edge); border-radius: 8px;
   box-shadow: inset 0 -2px 0 var(--color-cap-edge);
   font: 400 var(--text-xs)/1 var(--font-mono); white-space: nowrap;
 }
 .caps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); min-width: 0; }
 .caps__sep { color: var(--color-faint); font: var(--text-xs)/1 var(--font-mono); }
 .caps__kind { color: var(--color-accent-text); font-size: var(--text-xs); margin-right: var(--space-3xs); white-space: nowrap; }
-.caps--lg .cap { min-width: 2.125rem; height: 2.125rem; padding: 0 var(--space-sm) var(--space-2xs); font-size: var(--text-base); border-radius: 6px; box-shadow: inset 0 -3px 0 var(--color-cap-edge); }
+.caps--lg .cap { min-width: 2.125rem; height: 2.125rem; padding: 0 var(--space-sm) var(--space-2xs); font-size: var(--text-base); border-radius: 10px; box-shadow: inset 0 -3px 0 var(--color-cap-edge); }
 .caps--lg .caps__kind { font-size: var(--text-sm); margin-right: var(--space-2xs); }
 
 /* ------------------------------------------------------------- view header */
@@ -316,15 +361,15 @@ kbd, .cap {
   padding: var(--space-lg) var(--gutter) var(--space-sm);
 }
 .vhead__title { display: flex; align-items: baseline; gap: var(--space-sm); margin-right: auto; }
-.title { font: 400 var(--text-xl)/1.1 var(--font-display); letter-spacing: -0.015em; white-space: nowrap; }
+.title { font: 400 var(--text-xl)/1.1 var(--font-display); letter-spacing: -0.01em; white-space: nowrap; }
 .count { color: var(--color-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.tools { display: flex; align-items: center; gap: var(--space-xs); min-width: 0; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-xs); min-width: 0; }
 
 .search { position: relative; width: 15.5rem; min-width: 8rem; flex: 0 1 auto; }
-.search > .ic { position: absolute; left: var(--space-xs); top: var(--space-xs); color: var(--color-faint); pointer-events: none; }
-.search .input { padding-inline: calc(var(--space-xs) * 2 + 1rem); }
+.search > .ic { position: absolute; left: var(--space-sm); top: 0.5625rem; color: var(--color-faint); pointer-events: none; }
+.search .input { padding-inline: calc(var(--space-xs) * 2 + 1rem) calc(var(--space-xs) * 2 + 1rem); }
 .search .input::-webkit-search-cancel-button { display: none; }
-.search__clear { position: absolute; right: 2px; top: 2px; }
+.search__clear { position: absolute; right: 3px; top: 3px; }
 
 /* ------------------------------------------------------------------ banner */
 .banner {
@@ -340,12 +385,15 @@ kbd, .cap {
 .banner--info > .ic { color: var(--color-warn); }
 
 /* -------------------------------------------------------------- rules list */
-.rules { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--gutter) var(--space-xl); }
+.rules {
+  flex: 0 1 auto; min-height: 0; overflow-y: auto; margin: 0 var(--gutter) var(--space-md); padding: 0 var(--space-md) var(--space-sm);
+  background: var(--card); border: 1px solid var(--color-rule); border-radius: var(--radius-card); box-shadow: var(--shadow-card);
+}
 .group {
   position: sticky; top: 0; z-index: var(--z-raised);
   display: flex; align-items: baseline; gap: var(--space-xs);
-  padding: var(--space-sm) 0 var(--space-2xs);
-  background: var(--color-paper); border-bottom: 1px solid var(--color-rule-2);
+  padding: var(--space-md) 0 var(--space-2xs);
+  background: var(--card); border-bottom: 1px solid var(--color-rule);
   font-size: var(--text-xs); letter-spacing: 0.09em; text-transform: uppercase; color: var(--color-muted);
 }
 .group__n { color: var(--color-faint); font-variant-numeric: tabular-nums; }
@@ -355,7 +403,7 @@ kbd, .cap {
   display: grid; align-items: center; column-gap: var(--space-sm);
   grid-template-columns: 2.375rem minmax(0, 13.5rem) 1rem minmax(0, 1fr) minmax(0, max-content) auto;
   min-height: 3rem; padding: var(--space-xs) var(--space-2xs) var(--space-xs) var(--space-xs);
-  border-bottom: 1px solid var(--color-rule); border-radius: 2px;
+  border-bottom: 1px solid var(--color-rule); border-radius: var(--radius-sm);
 }
 .rule:focus-visible { outline-offset: -2px; background: var(--color-paper-2); }
 .rule__arrow { color: var(--color-faint); display: grid; }
@@ -374,22 +422,25 @@ kbd, .cap {
 .rules.is-paused .switch, .rules.is-paused .caps { opacity: 0.45; }
 .rules.is-paused .rule__action { color: var(--color-muted); }
 
-.empty { margin: var(--space-2xl) 0 0 2.375rem; max-width: 26rem; display: grid; gap: var(--space-xs); justify-items: start; }
+.empty { margin: var(--space-xl) 0 var(--space-lg) 2.375rem; max-width: 26rem; display: grid; gap: var(--space-xs); justify-items: start; }
 .empty__title { font: 400 var(--text-lg)/1.2 var(--font-display); }
 .empty__text { color: var(--color-muted); margin-bottom: var(--space-xs); }
 .empty .caps { margin-bottom: var(--space-xs); }
 
 /* ------------------------------------------------------------------ editor */
-.edhead { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-md) var(--gutter) var(--space-sm); border-bottom: 1px solid var(--color-rule); }
+.edhead { display: flex; align-items: center; gap: var(--space-sm); padding: var(--space-md) var(--gutter) var(--space-sm); }
 .edhead .title { margin-right: auto; }
 .edhead__back { margin-left: calc(var(--space-xs) * -1); }
 .edbody { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 17.5rem; }
-.edmain { min-height: 0; overflow-y: auto; padding: var(--space-lg) var(--gutter) var(--space-2xl); }
+.edmain { min-height: 0; overflow-y: auto; padding: var(--space-md) var(--gutter) var(--space-2xl); }
 .edmain:focus-visible { outline: none; }
 .edmain > * { max-width: 42rem; }
 
-.q { padding-bottom: var(--space-lg); margin-bottom: var(--space-lg); border-bottom: 1px solid var(--color-rule); }
-.q:last-child { border-bottom: 0; margin-bottom: 0; }
+.q {
+  padding: var(--space-md) var(--space-lg) var(--space-lg); margin-bottom: var(--space-md);
+  background: var(--card); border: 1px solid var(--color-rule); border-radius: var(--radius-card); box-shadow: var(--shadow-card);
+}
+.q:last-child { margin-bottom: 0; }
 .q__head { display: flex; align-items: baseline; gap: var(--space-sm); margin-bottom: var(--space-sm); }
 .q__title { font: 400 var(--text-lg)/1.2 var(--font-display); letter-spacing: -0.01em; margin-right: auto; }
 .q__body { display: grid; gap: var(--space-sm); }
@@ -419,7 +470,7 @@ kbd, .cap {
 
 .keyfield { position: relative; display: flex; gap: var(--space-2xs); min-width: 9rem; }
 .keyfield .input { flex: 1; }
-.keyfield__rec { position: absolute; inset: 1px auto 1px 1px; right: calc(5.1rem + var(--space-2xs) + 1px); display: none; align-items: center; gap: var(--space-xs); padding-left: var(--space-xs); background: var(--color-accent-wash); border-radius: 3px; font-size: var(--text-sm); pointer-events: none; }
+.keyfield__rec { position: absolute; inset: 1px auto 1px 1px; right: calc(5.1rem + var(--space-2xs) + 1px); display: none; align-items: center; gap: var(--space-xs); padding-left: var(--space-sm); background: var(--color-accent-wash); border-radius: var(--radius-pill); font-size: var(--text-sm); pointer-events: none; }
 .keyfield.is-rec .keyfield__rec { display: flex; }
 .keyfield.is-rec .input { border-color: var(--color-accent); }
 .keyfield .btn { width: 5.1rem; padding: 0; flex: none; }
@@ -431,13 +482,13 @@ kbd, .cap {
 .preset { position: relative; }
 .preset input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
 .preset span {
-  display: flex; align-items: center; gap: var(--space-xs); height: var(--ctl); padding: 0 var(--space-xs);
-  border: 1px solid var(--color-rule); border-radius: var(--radius-sm); color: var(--color-muted);
+  display: flex; align-items: center; gap: var(--space-xs); height: var(--ctl); padding: 0 var(--space-sm);
+  border: 1px solid var(--color-rule); border-radius: var(--radius-pill); color: var(--color-muted);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out);
 }
 .preset span::before { content: ""; width: 0.5rem; height: 0.5rem; flex: none; border-radius: 50%; border: 1px solid var(--color-rule-2); }
-.preset input:checked + span { color: var(--color-ink); background: var(--color-paper-3); border-color: var(--color-accent); }
+.preset input:checked + span { color: var(--color-ink); background: var(--accent-soft); border-color: var(--color-accent); }
 .preset input:checked + span::before { background: var(--color-accent); border-color: var(--color-accent); }
 .preset input:focus-visible + span { outline: 2px solid var(--color-focus); outline-offset: 2px; }
 .preset input:active + span { background: var(--color-paper-3); }
@@ -471,7 +522,7 @@ kbd, .cap {
 .addstep__label { color: var(--color-faint); font-size: var(--text-sm); margin-right: var(--space-2xs); }
 .seqmeta { color: var(--color-faint); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
 
-.timing { display: grid; gap: var(--space-xs); padding: var(--space-sm) var(--space-md); background: var(--color-paper-2); border-radius: var(--radius-md); }
+.timing { display: grid; gap: var(--space-xs); padding: var(--space-sm) var(--space-md); background: var(--color-paper-2); border-radius: var(--radius-sm); }
 .timing__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); }
 .timing__title { font-weight: 600; margin-right: auto; }
 .timing.is-off .timing__title, .timing.is-off .help { color: var(--color-faint); }
@@ -483,13 +534,13 @@ kbd, .cap {
 .chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs); }
 .chips__label { color: var(--color-faint); font-size: var(--text-sm); margin-right: var(--space-2xs); }
 .chip {
-  height: 1.5rem; padding: 0 var(--space-xs); background: none; color: var(--color-muted);
+  height: 1.5rem; padding: 0 var(--space-sm); background: none; color: var(--color-muted);
   border: 1px solid var(--color-rule-2); border-radius: var(--radius-pill);
   font: var(--text-xs)/1 var(--font-mono);
   transition: background-color var(--dur-micro) var(--ease-out), color var(--dur-micro) var(--ease-out), transform 100ms var(--ease-out);
 }
 .chip:active { transform: translateY(1px); }
-.chip[aria-pressed="true"] { background: var(--color-paper-3); color: var(--color-ink); border-color: var(--color-accent); }
+.chip[aria-pressed="true"] { background: var(--accent-soft); color: var(--color-ink); border-color: var(--color-accent); }
 @media (hover: hover) { .chip:hover { background: var(--color-paper-3); color: var(--color-ink); } }
 
 details.more > summary { display: inline-flex; align-items: center; gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-sm); cursor: pointer; list-style: none; border-radius: var(--radius-sm); padding: var(--space-2xs) var(--space-xs) var(--space-2xs) 0; }
@@ -503,7 +554,7 @@ details.more > .fields { padding-top: var(--space-xs); }
 .rail__label { font-size: var(--text-xs); letter-spacing: 0.09em; text-transform: uppercase; color: var(--color-faint); }
 .rail__sentence { font: 400 1.0625rem/1.4 var(--font-display); color: var(--color-muted); margin-bottom: var(--space-md); overflow-wrap: anywhere; }
 .rail__sentence b { font-weight: 400; color: var(--color-ink); }
-.conf { padding: var(--space-sm); background: var(--color-well); border: 1px solid var(--color-rule); border-radius: var(--radius-sm); font: var(--text-sm)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-ink); max-height: 11rem; overflow-y: auto; }
+.conf { padding: var(--space-sm); background: var(--card); border: 1px solid var(--color-rule); border-radius: var(--radius-sm); font: var(--text-sm)/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--color-ink); max-height: 11rem; overflow-y: auto; }
 .conf .c { color: var(--color-faint); }
 .status { display: flex; align-items: flex-start; gap: var(--space-xs); min-height: 2lh; margin-top: var(--space-xs); font-size: var(--text-sm); color: var(--color-faint); }
 .status .ic { margin-top: var(--space-3xs); }
@@ -512,7 +563,11 @@ details.more > .fields { padding-top: var(--space-xs); }
 
 /* ---------------------------------------------------------------- settings */
 .settings { flex: 1; min-height: 0; overflow-y: auto; padding: 0 var(--gutter) var(--space-2xl); }
-.sgroup { display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); column-gap: var(--space-lg); padding-block: var(--space-md) var(--space-lg); border-top: 1px solid var(--color-rule-2); max-width: 54rem; }
+.sgroup {
+  display: grid; grid-template-columns: 10.5rem minmax(0, 1fr); column-gap: var(--space-lg); max-width: 54rem; margin-bottom: var(--space-md);
+  padding: var(--space-md) var(--space-lg) var(--space-md);
+  background: var(--card); border: 1px solid var(--color-rule); border-radius: var(--radius-card); box-shadow: var(--shadow-card);
+}
 .sgroup__title { font: 400 var(--text-lg)/1.2 var(--font-display); letter-spacing: -0.01em; padding-top: var(--space-xs); }
 .srow { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2xs) var(--space-lg); padding-block: var(--space-sm); border-bottom: 1px solid var(--color-rule); }
 .srow:last-child { border-bottom: 0; }
@@ -526,19 +581,102 @@ details.more > .fields { padding-top: var(--space-xs); }
 
 .range { appearance: none; width: 9.5rem; height: var(--ctl); margin: 0; background: none; cursor: pointer; }
 .range::-webkit-slider-runnable-track {
-  height: 0.5rem; border-radius: 1px;
-  background: repeating-linear-gradient(90deg, var(--color-rule-2) 0 1px, var(--color-well) 1px 10%);
-  border-right: 1px solid var(--color-rule-2);
+  height: 0.375rem; border-radius: var(--radius-pill);
+  background: var(--sunk); box-shadow: inset 0 0 0 1px var(--color-rule);
 }
 .range::-webkit-slider-thumb {
-  appearance: none; width: 0.625rem; height: 1.25rem; margin-top: -0.375rem; border-radius: 2px;
-  background: var(--color-ink); border: 0; box-shadow: inset 0 0 0 1px var(--color-paper), inset 0 -0.5rem 0 -0.4375rem var(--color-accent);
+  appearance: none; width: 1rem; height: 1rem; margin-top: -0.3125rem; border-radius: 50%;
+  background: var(--color-accent); border: 2px solid var(--card); box-shadow: 0 0 0 1px var(--color-rule-2), var(--shadow-soft);
 }
-.range:active::-webkit-slider-thumb { background: var(--color-accent); }
+.range:active::-webkit-slider-thumb { background: var(--color-accent-2); }
 .range[disabled] { opacity: 0.5; cursor: not-allowed; }
 @media (hover: hover) { .range:not([disabled]):hover::-webkit-slider-thumb { background: var(--color-accent-2); } }
 
 .about { color: var(--color-faint); font-size: var(--text-sm); }
+
+
+/* ----------------------------------------------------------- keyboard view */
+.iconbtn--round { width: 2rem; height: 2rem; background: var(--paper-2); }
+.iconbtn--round .ic { width: 1.0625rem; height: 1.0625rem; }
+.seg .ic { width: 0.9375rem; height: 0.9375rem; }
+.card { background: var(--card); border: 1px solid var(--color-rule); border-radius: var(--radius-card); box-shadow: var(--shadow-card); }
+.kbd { flex: 1; min-height: 0; overflow-y: auto; display: grid; align-content: start; gap: var(--space-sm); padding: 0 var(--gutter) var(--space-lg); }
+.kbd > * { min-width: 0; }
+
+.kb-status {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2xs) var(--space-sm);
+  min-height: 2.125rem; padding: var(--space-2xs) var(--space-md);
+  background: var(--card); border: 1px solid var(--color-rule); border-radius: var(--radius-pill); box-shadow: var(--shadow-soft);
+  color: var(--color-muted); font-size: var(--text-sm);
+}
+.kbs { display: inline-flex; align-items: baseline; gap: var(--space-2xs); white-space: nowrap; min-width: 0; }
+.kbs b { font-weight: 400; color: var(--color-ink); overflow: hidden; text-overflow: ellipsis; max-width: 16rem; }
+.kbs + .kbs::before { content: ""; align-self: center; width: 3px; height: 3px; margin-right: var(--space-xs); border-radius: 50%; background: var(--color-faint); }
+.kbs--live { align-items: center; color: var(--color-ink); }
+.kbs--live::before, .kbs--end::before { display: none; }
+.kbs--live .lamp { background: var(--good); outline-color: color-mix(in oklch, var(--good) 28%, transparent); }
+.kbs--live.is-idle .lamp { background: var(--color-faint); outline-color: transparent; }
+.kbs--end { margin-left: auto; font-variant-numeric: tabular-nums; }
+.kbs--warn b, .kbs--warn { color: var(--color-warn); }
+.kbs--dim, .kbs--dim b { color: var(--color-faint); }
+.kb-hint {
+  padding: var(--space-xs) var(--space-md); background: var(--color-warn-wash); color: var(--color-ink);
+  border: 1px solid color-mix(in oklch, var(--warn) 50%, transparent); border-radius: var(--radius-md); font-size: var(--text-sm);
+}
+
+.kb-card { padding: var(--space-md) var(--space-md) var(--space-sm); }
+/* A full-size board in key units (23 x 6.25). Everything scales with the board's own width:
+   keys are placed in percent, labels are sized in container units, so nothing overflows. */
+.kb { position: relative; width: 100%; aspect-ratio: 23 / 6.25; container-type: inline-size; }
+.kb__slot { position: absolute; padding: 0.2cqw; }
+.kk {
+  width: 100%; height: 100%; display: grid; place-items: center; margin: 0; padding: 0;
+  background: var(--paper-2); color: var(--ink); border: 0; border-radius: 0.8cqw;
+  box-shadow: inset 0 -2px 0 var(--color-rule);
+  font: 500 max(7px, 1.3cqw)/1 var(--font-body); letter-spacing: 0; white-space: nowrap; overflow: visible; cursor: pointer;
+  transition: background-color 90ms var(--ease-out), color 90ms var(--ease-out), box-shadow 90ms var(--ease-out), transform 90ms var(--ease-out);
+}
+.kk:focus-visible { outline: 2px solid var(--color-focus); outline-offset: 1px; }
+.kk.has, .sw.has {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 65%, transparent), inset 0 -2px 0 color-mix(in oklch, var(--accent) 40%, transparent);
+}
+.kk.has { color: var(--ink); font-weight: 700; }
+.kk.off, .sw.off { box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--accent) 42%, transparent); background: var(--paper-2); }
+.kk.sel, .sw.sel { background: var(--ink); color: var(--card); box-shadow: none; }
+.kk.down, .sw.down { background: var(--accent); color: var(--accent-ink); box-shadow: 0 0 0 3px color-mix(in oklch, var(--accent) 30%, transparent); }
+.kk.down { transform: translateY(1px); }
+.kk.sel.down { box-shadow: 0 0 0 2px var(--ink); }
+.is-paused .kk.has { opacity: 0.55; }
+@media (hover: hover) { .kk:not(.sel):not(.down):not(.has):hover { background: var(--sunk); } }
+.kb-legend { display: flex; flex-wrap: wrap; gap: var(--space-xs) var(--space-md); padding: var(--space-sm) var(--space-2xs) 0; color: var(--color-faint); font-size: var(--text-xs); }
+.kb-legend span { display: inline-flex; align-items: center; gap: var(--space-xs); }
+.sw { width: 1.125rem; height: 0.8125rem; border-radius: 5px; background: var(--paper-2); box-shadow: inset 0 0 0 1px var(--color-rule); }
+
+.kbsel { padding: var(--space-md) var(--space-lg) var(--space-sm); }
+.kbsel__head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-xs) var(--space-md); padding-bottom: var(--space-sm); }
+.kbsel__title { flex: 1 1 14rem; min-width: 0; }
+.kbsel__title h2 { font: 400 var(--text-lg)/1.2 var(--font-display); }
+.kbsel__title p { color: var(--color-faint); font-size: var(--text-sm); }
+.kbsel__hint { display: flex; align-items: center; gap: var(--space-xs); padding-block: var(--space-2xs) var(--space-sm); color: var(--color-faint); }
+.kbsel .rule:last-child { border-bottom: 0; }
+.kbsel .rule { grid-template-columns: 2.375rem minmax(0, 13.5rem) 1rem minmax(0, 1fr) minmax(0, max-content) auto; }
+
+/* ------------------------------------------------------------------ dialog */
+.dlg {
+  width: min(34rem, calc(100% - 2 * var(--gutter))); max-height: min(80vh, 36rem); padding: 0; flex-direction: column;
+  background: var(--card); color: var(--color-ink); border: 1px solid var(--color-rule); border-radius: var(--radius-card); box-shadow: 0 24px 60px -12px var(--color-shadow);
+}
+.dlg[open] { display: flex; animation: view-in var(--dur-short) var(--ease-out); }
+.dlg::backdrop { background: color-mix(in oklch, var(--ink) 38%, transparent); }
+.dlg__body { flex: 1; min-height: 0; overflow-y: auto; padding: var(--space-lg) var(--space-lg) var(--space-sm); display: grid; gap: var(--space-xs); align-content: start; }
+.dlg__title { font: 400 var(--text-lg)/1.2 var(--font-display); }
+.dlg__sum { font-weight: 600; }
+.dlg__err { color: var(--color-danger); }
+.dlg__notes { display: grid; gap: var(--space-2xs); color: var(--color-muted); font-size: var(--text-sm); }
+.dlg__notes li { position: relative; padding-left: var(--space-md); overflow-wrap: anywhere; }
+.dlg__notes li::before { content: ""; position: absolute; left: 0.25rem; top: 0.55em; width: 4px; height: 4px; border-radius: 50%; background: var(--color-faint); }
+.dlg__foot { display: flex; justify-content: flex-end; padding: var(--space-sm) var(--space-lg) var(--space-md); }
 
 /* ------------------------------------------------------------------ toasts */
 .toasts { position: fixed; left: var(--gutter); bottom: var(--space-md); z-index: var(--z-toast); display: flex; flex-direction: column-reverse; gap: var(--space-xs); max-width: min(30rem, calc(100% - 2 * var(--gutter))); pointer-events: none; }
@@ -575,6 +713,7 @@ details.more > .fields { padding-top: var(--space-xs); }
   .rule { grid-template-columns: 2.375rem minmax(0, 11rem) 1rem minmax(0, 1fr) minmax(0, max-content) auto; }
   .rule__where { max-width: 7.5rem; }
   .search { width: 12rem; }
+  .kbsel .rule { grid-template-columns: 2.375rem minmax(0, 11rem) 1rem minmax(0, 1fr) minmax(0, max-content) auto; }
   .sgroup { grid-template-columns: 8.5rem minmax(0, 1fr); }
   .range { width: 7.5rem; }
 }
@@ -607,6 +746,7 @@ details.more > .fields { padding-top: var(--space-xs); }
     <label class="profile" id="profile-wrap" hidden>Profile
       <span class="select"><select id="profile" aria-label="Profile"></select><i data-ic="chevron"></i></span>
     </label>
+    <button class="iconbtn iconbtn--round" type="button" id="theme" title="Switch theme"></button>
     <div class="master">
       <span class="lamp" aria-hidden="true"></span>
       <span class="master__text" id="master-text">KeyForge is on</span>
@@ -625,20 +765,40 @@ details.more > .fields { padding-top: var(--space-xs); }
     <header class="vhead">
       <div class="vhead__title"><h1 class="title" id="rules-title">Rules</h1><p class="count" id="rules-count"></p></div>
       <div class="tools">
-        <div class="search">
+        <div class="seg" role="group" aria-label="How to show the rules" id="mode-seg">
+          <button type="button" data-mode="kbd" aria-pressed="false"><i data-ic="keyboard"></i>Keyboard</button>
+          <button type="button" data-mode="list" aria-pressed="true"><i data-ic="list"></i>List</button>
+        </div>
+        <div class="search" id="search-wrap">
           <i data-ic="search"></i>
           <input class="input" id="q" type="search" placeholder="Search rules" aria-label="Search rules" autocomplete="off" spellcheck="false">
           <button class="iconbtn search__clear" type="button" id="q-clear" aria-label="Clear search" hidden><i data-ic="x"></i></button>
         </div>
-        <div class="seg" role="group" aria-label="Which rules to show">
+        <div class="seg" role="group" aria-label="Which rules to show" id="filter-seg">
           <button type="button" data-filter="all" aria-pressed="true">All</button>
           <button type="button" data-filter="on" aria-pressed="false">On</button>
         </div>
+        <button class="btn js-import" type="button" id="import" title="Bring in the remaps and layers from a Keyboard Mapper keys.json"><i data-ic="import"></i><span class="btn__label">Import from Keyboard Mapper</span></button>
         <button class="btn btn--primary" type="button" id="new" title="New rule (Ctrl+N)"><i data-ic="plus"></i>New rule</button>
       </div>
     </header>
     <div class="banner" id="errors" role="alert" hidden></div>
     <div class="rules" id="rules" role="list" aria-label="Rules"></div>
+    <div class="kbd" id="kbd" hidden>
+      <div class="kb-status" id="kb-status"></div>
+      <p class="kb-hint" id="kb-hint" role="status" hidden></p>
+      <section class="card kb-card" aria-label="Keyboard">
+        <div class="kb" id="kb"></div>
+        <div class="kb-legend" aria-hidden="true">
+          <span><i class="sw"></i>No rule</span>
+          <span><i class="sw has"></i>Has a rule</span>
+          <span><i class="sw off"></i>Rule switched off</span>
+          <span><i class="sw sel"></i>Selected</span>
+          <span><i class="sw down"></i>Pressed right now</span>
+        </div>
+      </section>
+      <section class="card kbsel" id="kb-sel" aria-live="polite"></section>
+    </div>
   </section>
 
   <section class="view" id="view-editor" aria-labelledby="ed-title" hidden>
@@ -685,6 +845,15 @@ details.more > .fields { padding-top: var(--space-xs); }
     <div class="settings" id="settings"></div>
   </section>
 </div>
+<dialog class="dlg" id="dlg-import" aria-labelledby="imp-title">
+  <div class="dlg__body">
+    <h2 class="dlg__title" id="imp-title"></h2>
+    <p class="dlg__sum selectable" id="imp-sum"></p>
+    <p class="dlg__err selectable" id="imp-err" hidden></p>
+    <ul class="dlg__notes selectable" id="imp-notes"></ul>
+  </div>
+  <div class="dlg__foot"><button class="btn btn--primary" type="button" id="imp-close">Close</button></div>
+</dialog>
 <div class="toasts" id="toasts" role="region" aria-label="Notices" aria-live="polite"></div>
 <div class="sr" id="live" aria-live="polite"></div>
 
@@ -747,6 +916,11 @@ const ICONS = {
   record: '<circle class="f" cx="8" cy="8" r="3.5"/>',
   chevron: '<path d="m4 6 4 4 4-4"/>',
   code: '<path d="M6 4.5 2.5 8 6 11.5M10 4.5 13.5 8 10 11.5"/>',
+  sun: '<circle cx="8" cy="8" r="2.8"/><path d="M8 1.8v1.4M8 12.8v1.4M1.8 8h1.4M12.8 8h1.4M3.6 3.6l1 1M11.4 11.4l1 1M12.4 3.6l-1 1M4.6 11.4l-1 1"/>',
+  moon: '<path d="M13 9.6A5.4 5.4 0 0 1 6.4 3a5.4 5.4 0 1 0 6.6 6.6z"/>',
+  keyboard: '<rect x="1.5" y="3.8" width="13" height="8.4" rx="2"/><path d="M4.2 6.6h.1M6.4 6.6h.1M8.6 6.6h.1M10.8 6.6h.1M12.2 6.6h.1M5 9.5h6"/>',
+  list: '<path d="M5.8 4h7.7M5.8 8h7.7M5.8 12h7.7M2.5 4h.1M2.5 8h.1M2.5 12h.1"/>',
+  import: '<path d="M8 2.5v7M5 6.8l3 3 3-3M3 11v1.5a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V11"/>',
 };
 function icon(name, cls) {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -1223,7 +1397,34 @@ function makeMock() {
     errors: Q.has('errors') ? ['line 12: unknown key "foo"', 'line 31: wait needs milliseconds, e.g. wait:50'] : [],
     settings: { tap_ms: 200, double_ms: 250, chord_ms: 40, press_ms: 40, turbo_hz: 20, notifications: true, use_driver: true, process_injected: false, start_profile: 'default' },
   };
-  let gen = 0, recTimer = 0, recN = 0;
+  let gen = 0, recTimer = 0, recN = 0, watchT = 0, imported = false;
+  const quiet = Q.has('nokeys');
+  let seen = quiet ? 0 : 1203, remapped = quiet ? 0 : 87;
+  /* Pretend to type: each step holds some keys for about half a second, then lets go. Names are
+     the ones the real host reports (lctrl, not ctrl). ?held=ctrl,k holds those keys for good. */
+  const TYPING = [['lctrl', 'k'], ['f1'], ['capslock', 'j'], ['lshift', 'a', 's'], ['space'], ['rctrl'], ['w', 'a'], ['f8'], ['lwin', 'e'], ['numpad5'], ['lctrl', 'lalt', 'f12']];
+  const stopKeys = () => { clearInterval(watchT); watchT = 0; };
+  const startKeys = () => {
+    stopKeys();
+    let n = 0, held = [];
+    const keysNow = () => ({ type: 'keys', held, layers: held.includes('capslock') ? ['nav'] : [], profile: st.profiles[st.profile] || 'default', app: 'chrome.exe', remapped, seen, paused: st.paused });
+    const tick = () => {
+      if (Q.get('held')) held = Q.get('held').split(',').filter(Boolean);
+      else {
+        const phase = n % 8;
+        if (phase === 0) held = quiet ? [] : TYPING[Math.floor(n / 8) % TYPING.length];
+        else if (phase === 5) held = [];
+        if (phase === 0 && held.length) {
+          seen += held.length;
+          if (held.some(k => rules.some(r => r.enabled && r.trigger.split(/[+&:]/).pop() === k))) remapped++;
+        }
+      }
+      n++;
+      fn(keysNow());
+    };
+    tick();
+    watchT = setInterval(tick, 150);
+  };
   const samples = [['f8', 'f8', ''], ['ctrl+shift+k', 'k', 'ctrl+shift'], ['j', 'j', ''], ['k', 'k', ''], ['capslock', 'capslock', ''], ['alt+f4', 'f4', 'alt']];
   const emit = (m, d) => setTimeout(() => fn(m), d == null ? 25 : d);
   const state = () => {
@@ -1280,6 +1481,29 @@ function makeMock() {
       case 'openConfigFile': emit({ type: 'toast', kind: 'info', text: 'Preview only: this opens keyforge.conf in Notepad.' }); break;
       case 'openFolder': emit({ type: 'toast', kind: 'info', text: 'Preview only: this opens the KeyForge folder.' }); break;
       case 'exit': emit({ type: 'toast', kind: 'info', text: 'Preview only: this quits KeyForge.' }); break;
+      case 'watchKeys': if (m.on) startKeys(); else stopKeys(); break;
+      case 'importKeys':
+        // The real host shows a file picker first; the mock just takes a moment.
+        setTimeout(() => {
+          if (Q.has('importfail')) return fn({ type: 'imported', ok: false, summary: '', notes: [], error: 'That file is not a Keyboard Mapper keys.json (no "profiles" list found).' });
+          const add = imported ? [] : [
+            ['global', 'rctrl', 'apps'], ['global', 'scrolllock', 'playpause'], ['global', 'pausebreak', 'mute'], ['global', 'numpad0', 'enter'],
+            ['global', 'f13', 'volumeup'], ['layer:nav', 'h', 'left'], ['layer:nav', 'j', 'down'], ['layer:nav', 'k', 'up'], ['layer:nav', 'l', 'right'],
+          ];
+          imported = true;
+          add.forEach(([section, trigger, action]) => rules.push({ enabled: true, section, trigger, action, note: 'imported from Keyboard Mapper' }));
+          fn({
+            type: 'imported', ok: true, error: '',
+            summary: add.length ? 'Imported ' + add.length + ' remaps, 2 layers; 1 skipped' : 'Nothing new to import; 0 remaps, 0 layers; 14 already here',
+            notes: add.length ? [
+              'Layer “nav” is held with CapsLock: hold:capslock = layer:nav was added.',
+              'Skipped “Application key → Sleep”: KeyForge has no Sleep key.',
+              'Media keys use KeyForge names (volumeup, playpause, mute).',
+            ] : [],
+          });
+          state();
+        }, 700);
+        break;
     }
   };
   return { post, listen: f => { fn = f; } };
@@ -1293,7 +1517,12 @@ const send = (cmd, fields) => bridge.post(Object.assign({ cmd }, fields));
 /* ================================================================== state */
 let S = null, first = true, reqN = 0, browseCb = null;
 const waiters = {}, afterState = [];
-const ui = { view: 'rules', q: '', filter: 'all', cur: 0 };
+const ui = { view: 'rules', mode: 'list', q: '', filter: 'all', cur: 0, sel: null };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* no storage: the choice lasts until the window closes */ } },
+};
+let themePref = 'system', themeSync = () => {};
 let vis = [];            // rules in the order the list shows them
 let ed = null, lastDraft = null;
 let rec = null;          // the field that is listening for a key
@@ -1310,6 +1539,8 @@ function onMsg(m) {
     case 'captured': if (rec) { const r = rec; rec = null; clearTimeout(r.timer); r.onChange(false); r.onKey(m); } break;
     case 'browsed': { const f = browseCb; browseCb = null; if (f && m.path) f(m.path); break; }
     case 'toast': toast({ text: m.text, kind: m.kind === 'warn' ? 'warn' : 'info' }); break;
+    case 'keys': onKeys(m); break;
+    case 'imported': onImported(m); break;
   }
 }
 function applyState() {
@@ -1331,10 +1562,12 @@ function applyState() {
   if (ed) reconcileEditor();
   afterState.splice(0).forEach(f => f());
   if (first) { first = false; bootHooks(); }
+  syncWatch();
 }
 function show(view) {
   ui.view = view;
   for (const v of ['rules', 'editor', 'settings']) $('#view-' + v).hidden = v !== view;
+  syncWatch();
   $$('.tab').forEach(t => { if (t.dataset.view === (view === 'editor' ? 'rules' : view)) t.setAttribute('aria-current', 'page'); else t.removeAttribute('aria-current'); });
 }
 function say(text) { const l = $('#live'); l.textContent = ''; setTimeout(() => { l.textContent = text; }, 30); }
@@ -1428,6 +1661,7 @@ function renderRules(flashSig) {
     if (vis.length) { setCur(i); const rowEl = rowAt(i); (keep.act && rowEl.querySelector('[data-act="' + keep.act + '"]') || rowEl).focus({ preventScroll: true }); }
     else $('#new').focus();
   } else setCur(ui.cur);
+  renderKbd();
   if (flashSig) {
     const i = vis.findIndex(r => sig(r) === flashSig);
     if (i >= 0) { const rowEl = rowAt(i); rowEl.classList.add('is-new'); rowEl.scrollIntoView({ block: 'nearest' }); setCur(i); if (ui.view === 'rules') rowEl.focus({ preventScroll: true }); }
@@ -1546,6 +1780,259 @@ function wireRules() {
   $('#new').addEventListener('click', () => openEditor(null));
 }
 
+/* ============================================================ keyboard view */
+/* A full-size board in key units (x, y, w, h). 15 units of main block, the navigation
+   cluster, then the numpad: 23 wide. k is the KeyForge config key name. */
+const BOARD_W = 23, BOARD_H = 6.25;
+const run = (keys, x, y, w = 1) => keys.map((k, i) => ({ k, x: x + i * w, y, w }));
+const BOARD = [
+  { k: 'esc', x: 0, y: 0 },
+  ...run(['f1', 'f2', 'f3', 'f4'], 2, 0), ...run(['f5', 'f6', 'f7', 'f8'], 6.5, 0), ...run(['f9', 'f10', 'f11', 'f12'], 11, 0),
+  ...run(['printscreen', 'scrolllock', 'pausebreak'], 15.5, 0),
+
+  ...run(['backtick', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', 'minus', 'equals'], 0, 1.25), { k: 'backspace', x: 13, y: 1.25, w: 2 },
+  ...run(['insert', 'home', 'pgup'], 15.5, 1.25),
+  ...run(['numlock', 'numpaddiv', 'numpadmul', 'numpadsub'], 19, 1.25),
+
+  { k: 'tab', x: 0, y: 2.25, w: 1.5 }, ...run(['q', 'w', 'e', 'r', 't', 'y', 'u', 'i', 'o', 'p', 'lbracket', 'rbracket'], 1.5, 2.25),
+  { k: 'backslash', x: 13.5, y: 2.25, w: 1.5 },
+  ...run(['delete', 'end', 'pgdn'], 15.5, 2.25),
+  ...run(['numpad7', 'numpad8', 'numpad9'], 19, 2.25), { k: 'numpadadd', x: 22, y: 2.25, h: 2 },
+
+  { k: 'capslock', x: 0, y: 3.25, w: 1.75 }, ...run(['a', 's', 'd', 'f', 'g', 'h', 'j', 'k', 'l', 'semicolon', 'quote'], 1.75, 3.25),
+  { k: 'enter', x: 12.75, y: 3.25, w: 2.25 },
+  ...run(['numpad4', 'numpad5', 'numpad6'], 19, 3.25),
+
+  { k: 'lshift', x: 0, y: 4.25, w: 2.25 }, ...run(['z', 'x', 'c', 'v', 'b', 'n', 'm', 'comma', 'period', 'slash'], 2.25, 4.25),
+  { k: 'rshift', x: 12.25, y: 4.25, w: 2.75 },
+  { k: 'up', x: 16.5, y: 4.25 },
+  ...run(['numpad1', 'numpad2', 'numpad3'], 19, 4.25), { k: 'enter', id: 'numpadenter', x: 22, y: 4.25, h: 2 },
+
+  { k: 'lctrl', x: 0, y: 5.25, w: 1.25 }, { k: 'lwin', x: 1.25, y: 5.25, w: 1.25 }, { k: 'lalt', x: 2.5, y: 5.25, w: 1.25 },
+  { k: 'space', x: 3.75, y: 5.25, w: 6.25 },
+  { k: 'ralt', x: 10, y: 5.25, w: 1.25 }, { k: 'rwin', x: 11.25, y: 5.25, w: 1.25 }, { k: 'apps', x: 12.5, y: 5.25, w: 1.25 },
+  { k: 'rctrl', x: 13.75, y: 5.25, w: 1.25 },
+  ...run(['left', 'down', 'right'], 15.5, 5.25),
+  { k: 'numpad0', x: 19, y: 5.25, w: 2 }, { k: 'numpaddot', x: 21, y: 5.25 },
+];
+/* One short label per key, the same size on every key. */
+const CAP = {
+  esc: 'Esc', backtick: '\`', minus: '-', equals: '=', backspace: 'Bksp', tab: 'Tab', lbracket: '[', rbracket: ']', backslash: '\\',
+  capslock: 'Caps', semicolon: ';', quote: "'", enter: 'Enter', lshift: 'Shift', rshift: 'Shift', comma: ',', period: '.', slash: '/',
+  lctrl: 'Ctrl', rctrl: 'Ctrl', lwin: 'Win', rwin: 'Win', lalt: 'Alt', ralt: 'Alt', space: 'Space', apps: 'Menu',
+  up: '↑', down: '↓', left: '←', right: '→', pgup: 'PgUp', pgdn: 'PgDn', delete: 'Del', insert: 'Ins', home: 'Home', end: 'End',
+  printscreen: 'PrtSc', scrolllock: 'ScrLk', pausebreak: 'Pause', numlock: 'Num',
+  numpaddiv: '/', numpadmul: '*', numpadsub: '−', numpadadd: '+', numpaddot: '.',
+};
+const capText = k => CAP[k] || (/^numpad\d$/.test(k) ? k[6] : k.length === 1 ? k.toUpperCase() : /^f\d+$/.test(k) ? k.toUpperCase() : k);
+/* Other spellings of the same key, and the modifier names that stand for a left and a right key. */
+const KALIAS = {
+  escape: 'esc', return: 'enter', bksp: 'backspace', del: 'delete', ins: 'insert', pageup: 'pgup', pagedown: 'pgdn', caps: 'capslock',
+  prtsc: 'printscreen', menu: 'apps', grave: 'backtick', '\`': 'backtick', '-': 'minus', '\\': 'backslash', ';': 'semicolon', "'": 'quote',
+  ',': 'comma', dot: 'period', '.': 'period', '/': 'slash', control: 'ctrl',
+};
+const KGENERIC = { ctrl: ['lctrl', 'rctrl'], shift: ['lshift', 'rshift'], alt: ['lalt', 'ralt'], win: ['lwin', 'rwin'] };
+function boardKeys(name) {
+  name = normKey(name);
+  name = KALIAS[name] || name;
+  return KGENERIC[name] || [name];
+}
+function ruleKeys(r) {
+  const tr = parseTrigger(r.trigger), parts = tr.keys.split(tr.kind === 'chord' ? '&' : '+').filter(Boolean);
+  return { parts, primary: tr.kind === 'chord' ? parts : parts.slice(-1) };
+}
+
+const KB = { built: false, els: [], held: new Set(), idx: { inv: new Map(), tint: new Map() }, list: [], msg: null };
+let watching = false, watchSince = 0, hintTimer = 0, imp = { pending: false, timer: 0 };
+
+function buildBoard() {
+  if (KB.built) return;
+  KB.built = true;
+  const box = $('#kb');
+  for (const e of BOARD) {
+    const { k, x, y, w = 1, h: hh = 1 } = e, id = e.id || k;
+    const btn = h('button', { class: 'kk', type: 'button', 'data-k': k, 'aria-pressed': 'false' }, capText(k));
+    btn.addEventListener('click', () => selectKey(ui.sel === k ? null : k));
+    box.append(h('div', { class: 'kb__slot', 'data-id': id, style: 'left:' + (x / BOARD_W * 100) + '%;top:' + (y / BOARD_H * 100) + '%;width:' + (w / BOARD_W * 100) + '%;height:' + (hh / BOARD_H * 100) + '%' }, btn));
+    KB.els.push({ k, btn, label: '' });
+  }
+}
+function kbIndex() {
+  const inv = new Map(), tint = new Map();
+  const push = (m, k, r) => { let a = m.get(k); if (!a) m.set(k, a = []); if (!a.includes(r)) a.push(r); };
+  for (const r of S.rules) {
+    const { parts, primary } = ruleKeys(r);
+    parts.forEach(p => boardKeys(p).forEach(k => push(inv, k, r)));
+    primary.forEach(p => boardKeys(p).forEach(k => { const t = tint.get(k) || { on: 0, off: 0 }; if (r.enabled) t.on++; else t.off++; tint.set(k, t); }));
+  }
+  return { inv, tint };
+}
+function paintBoard() {
+  const { inv, tint } = KB.idx;
+  for (const e of KB.els) {
+    const t = tint.get(e.k), n = (inv.get(e.k) || []).length;
+    const has = !!(t && t.on), off = !!(t && !t.on && t.off), sel = ui.sel === e.k, down = KB.held.has(e.k);
+    const b = e.btn;
+    b.classList.toggle('has', has); b.classList.toggle('off', off); b.classList.toggle('sel', sel); b.classList.toggle('down', down);
+    if (b.getAttribute('aria-pressed') !== String(sel)) b.setAttribute('aria-pressed', String(sel));
+    const label = keyLabel(e.k) + (n ? ' · ' + n + (n === 1 ? ' rule' : ' rules') : '');
+    if (e.label !== label) { e.label = label; b.title = label; b.setAttribute('aria-label', label); }
+  }
+}
+function selectKey(k) {
+  ui.sel = k;
+  renderKbd();
+}
+function renderKbd() {
+  if (!S || !KB.built) return;
+  KB.idx = kbIndex();
+  paintBoard();
+  renderSel();
+}
+function renderSel() {
+  const box = $('#kb-sel'), k = ui.sel;
+  let keep = null;
+  if (box.contains(document.activeElement)) {
+    const a = document.activeElement, row = a.closest('.rule');
+    keep = { i: row ? +row.dataset.i : -1, act: a.dataset.act || '', id: a.id };
+  }
+  if (!k) {
+    KB.list = [];
+    put(box, h('p', { class: 'kbsel__hint' }, icon('keyboard'), 'Click a key to see the rules that use it, or to add one.'));
+    return;
+  }
+  const list = KB.list = KB.idx.inv.get(k) || [];
+  const name = keyLabel(k);
+  put(box,
+    h('div', { class: 'kbsel__head' },
+      capsEl(k, true),
+      h('div', { class: 'kbsel__title' },
+        h('h2', null, list.length ? (list.length === 1 ? '1 rule uses ' : list.length + ' rules use ') + name : 'No rule uses ' + name + ' yet'),
+        h('p', null, list.length ? 'As the trigger or as part of it. Switch one on or off, or edit it here.' : 'Add a rule and it starts with this key.')),
+      h('button', { class: 'btn btn--primary', type: 'button', id: 'kb-add', onclick: () => openEditor(null, { trigger: k }) }, icon('plus'), 'Add rule for ' + name),
+      h('button', { class: 'iconbtn', type: 'button', 'aria-label': 'Deselect the key', title: 'Deselect (Esc)', onclick: () => selectKey(null) }, icon('x'))),
+    list.map((r, i) => {
+      const row = ruleRow(r, i);
+      $$('button', row).forEach(b => { b.tabIndex = 0; });
+      return row;
+    }));
+  if (keep) {
+    const el = keep.id ? $('#' + keep.id, box) : $('.rule[data-i="' + keep.i + '"] [data-act="' + keep.act + '"]', box);
+    if (el) el.focus({ preventScroll: true });
+  }
+}
+
+/* ---- live keys: the host reports what is held, only while this view is open */
+function wantWatch() { return ui.view === 'rules' && ui.mode === 'kbd' && !document.hidden; }
+function syncWatch() {
+  const want = wantWatch();
+  if (want === watching) return;
+  watching = want;
+  send('watchKeys', { on: want });
+  clearInterval(hintTimer);
+  if (want) {
+    watchSince = Date.now(); KB.msg = null;
+    hintTimer = setInterval(checkHint, 1000);
+    paintKbStatus();
+  } else {
+    KB.held = new Set();
+    paintBoard();
+  }
+}
+function onKeys(m) {
+  if (!watching) return;
+  KB.msg = m;
+  KB.held = new Set();
+  (m.held || []).forEach(n => boardKeys(n).forEach(k => KB.held.add(k)));
+  paintBoard();
+  paintKbStatus();
+  checkHint();
+}
+function paintKbStatus() {
+  const box = $('#kb-status'), m = KB.msg;
+  const chip = (label, val, cls) => h('span', { class: 'kbs' + (cls ? ' ' + cls : '') }, label ? h('span', null, label) : null, val != null ? h('b', null, val) : null);
+  if (!m) { put(box, h('span', { class: 'kbs kbs--live is-idle' }, h('span', { class: 'lamp' }), 'Waiting for key events…')); return; }
+  const held = m.held || [], layers = m.layers || [], n = x => (Number.isFinite(+x) ? (+x).toLocaleString() : '0');
+  put(box,
+    h('span', { class: 'kbs kbs--live' + (m.paused ? ' is-idle' : '') }, h('span', { class: 'lamp' }), 'Live keys'),
+    m.paused ? chip('', 'Paused', 'kbs--warn') : null,
+    held.length ? chip('Holding', held.map(k => keyLabel(k)).join(' + ')) : chip('', 'No key held', 'kbs--dim'),
+    layers.length ? chip(layers.length > 1 ? 'Layers' : 'Layer', layers.join(', ')) : chip('Layer', 'none', 'kbs--dim'),
+    chip('Profile', m.profile || '—'),
+    chip('App', m.app || '—'),
+    h('span', { class: 'kbs kbs--end' }, n(m.remapped) + ' remapped · ' + n(m.seen) + ' seen'));
+}
+function checkHint() {
+  const hint = $('#kb-hint'), m = KB.msg;
+  const quiet = watching && (!m || !+m.seen) && Date.now() - watchSince > 4000 && document.hasFocus();
+  if (quiet && hint.hidden) hint.textContent = 'No key events seen yet. Press a key while this window is in front. If nothing lights up, KeyForge may not be allowed to see your keys: check Settings → Administrator rights.';
+  hint.hidden = !quiet;
+}
+
+function setMode(mode, quiet) {
+  ui.mode = mode === 'kbd' ? 'kbd' : 'list';
+  if (!quiet) store.set('keyforge-mode', ui.mode);
+  const kbd = ui.mode === 'kbd';
+  $$('#mode-seg [data-mode]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.mode === ui.mode)));
+  $('#rules').hidden = kbd;
+  $('#kbd').hidden = !kbd;
+  $('#search-wrap').hidden = $('#filter-seg').hidden = kbd;
+  if (kbd) { buildBoard(); renderKbd(); paintKbStatus(); }
+  syncWatch();
+}
+function wireKbd() {
+  $$('#mode-seg [data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+  document.addEventListener('visibilitychange', syncWatch);
+  window.addEventListener('pagehide', () => { if (watching) { watching = false; send('watchKeys', { on: false }); } });
+  const sel = $('#kb-sel');
+  sel.addEventListener('click', e => {
+    const b = e.target.closest('[data-act]'), row = e.target.closest('.rule');
+    if (!b || !row) return;
+    const r = KB.list[+row.dataset.i];
+    ruleAct(b.dataset.act, r, b);
+    if (b.dataset.act === 'toggle') renderKbd();
+  });
+  sel.addEventListener('dblclick', e => {
+    const row = e.target.closest('.rule');
+    if (row && !e.target.closest('button')) openEditor(KB.list[+row.dataset.i]);
+  });
+  $$('.js-import').forEach(b => b.addEventListener('click', startImport));
+  $('#imp-close').addEventListener('click', () => $('#dlg-import').close());
+  $('#dlg-import').addEventListener('click', e => { if (e.target === e.currentTarget) e.currentTarget.close(); });
+  setMode(Q.has('kbd') ? 'kbd' : Q.has('list') ? 'list' : store.get('keyforge-mode'), true);
+}
+
+/* ---- import from Keyboard Mapper: the host shows the file picker, then answers with "imported" */
+function startImport() {
+  if (imp.pending) return;
+  imp.pending = true;
+  $$('.js-import').forEach(b => { b.dataset.state = 'loading'; });
+  clearTimeout(imp.timer);
+  imp.timer = setTimeout(endImport, 180000);
+  send('importKeys');
+}
+function endImport() {
+  imp.pending = false;
+  clearTimeout(imp.timer);
+  $$('.js-import').forEach(b => { delete b.dataset.state; });
+}
+function onImported(m) {
+  endImport();
+  const ok = !!m.ok, notes = Array.isArray(m.notes) ? m.notes : [];
+  if (!ok && !m.error && !m.summary && !notes.length) return;   // the picker was cancelled
+  $('#imp-title').textContent = ok ? 'Import finished' : 'Import failed';
+  $('#imp-sum').textContent = m.summary || '';
+  $('#imp-sum').hidden = !m.summary;
+  $('#imp-err').textContent = m.error || '';
+  $('#imp-err').hidden = !m.error;
+  put($('#imp-notes'), notes.map(n => h('li', null, String(n))));
+  $('#imp-notes').hidden = !notes.length;
+  const d = $('#dlg-import');
+  if (!d.open) d.showModal();
+  $('#imp-close').focus();
+  say((ok ? 'Import finished. ' : 'Import failed. ') + (m.summary || m.error || ''));
+}
+
 /* ========================================================= small controls */
 function textInput({ value, placeholder, mono, label, onInput, cls, id }) {
   const el = h('input', { class: 'input' + (mono ? ' input--mono' : '') + (cls ? ' ' + cls : ''), type: 'text', value: value == null ? '' : value, placeholder, 'aria-label': label, spellcheck: 'false', autocomplete: 'off', autocapitalize: 'off', id });
@@ -1635,7 +2122,7 @@ function openEditor(rule, opt) {
   ed = {
     isNew: !rule, id: rule ? rule.id : -1,
     orig: rule ? { section: rule.section, trigger: rule.trigger, action: rule.action, note: rule.note || '', enabled: !!rule.enabled } : null,
-    trig: rule ? parseTrigger(rule.trigger) : { kind: 'press', keys: '' },
+    trig: rule ? parseTrigger(rule.trigger) : { kind: 'press', keys: opt.trigger || '' },
     mode: 'builder', raw: '', unparsed: false, a: A0(),
     where: sec, scope: sec.app ? 'app' : 'all', whereDirty: false, more: !!(sec.profile || sec.layer),
     note: rule ? rule.note || '' : '', tried: false, dirty: false, stale: false, saving: false,
@@ -2279,12 +2766,21 @@ function buildSettings() {
   const about = h('p', { class: 'about' });
   syncers.push(() => { about.textContent = 'KeyForge ' + (S.version || ''); });
 
+  const themeSeg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Theme' }, [['system', 'System'], ['light', 'Light'], ['dark', 'Dark']].map(([v, l]) =>
+    h('button', { type: 'button', 'data-v': v, 'aria-pressed': 'false', onclick: () => setThemePref(v) }, l)));
+  themeSync = () => $$('button', themeSeg).forEach(b => b.setAttribute('aria-pressed', String(b.dataset.v === themePref)));
+  themeSync();
+  const impBtn = h('button', { class: 'btn js-import', type: 'button', onclick: startImport }, icon('import'), h('span', { class: 'btn__label' }, 'Import from Keyboard Mapper'));
+
   put(box, 
     group('Timing', timing),
     group('Behaviour', [
       bool('notifications', 'Show notifications', 'A short message when KeyForge pauses, resumes or switches profile.'),
       srow('Profile at startup', 'The set of rules that is active when KeyForge starts.', h('span', { class: 'select' }, profSel, icon('chevron'))).el,
       bool('process_injected', 'Change keys sent by other programs', 'For remote desktop and on-screen keyboards. Leave off unless you need it.'),
+    ]),
+    group('Appearance', [
+      srow('Theme', 'Follows your system unless you pick one. The button in the top bar switches it too.', themeSeg).el,
     ]),
     group('Windows and games', [
       srow('Start with Windows', 'KeyForge starts when you sign in. Windows asks for administrator rights each time.', auto).el,
@@ -2294,6 +2790,7 @@ function buildSettings() {
       srow('Config file', 'Every rule and setting lives in keyforge.conf. Edit it by hand and this window follows.', [
         h('button', { class: 'btn', type: 'button', onclick: () => send('openConfigFile') }, 'Open config file'),
         h('button', { class: 'btn', type: 'button', onclick: () => send('openFolder') }, icon('folder'), 'Open folder')]).el,
+      srow('Keyboard Mapper', 'Bring in the remaps and layers from a Keyboard Mapper keys.json. They arrive as rules, switched on.', impBtn).el,
       srow('Quit', 'Closing this window keeps KeyForge running in the tray. Quitting stops every rule.', quit, about).el,
     ]));
 }
@@ -2311,10 +2808,11 @@ function wireShell() {
     if (t.dataset.view === 'rules') renderRules();
   }));
   $('#master').addEventListener('click', () => send('togglePause'));
+  $('#theme').addEventListener('click', () => setThemePref(effectiveTheme() === 'dark' ? 'light' : 'dark'));
   $('#resume').addEventListener('click', () => send('togglePause'));
   $('#profile').addEventListener('change', e => send('setProfile', { index: int(e.target.value) }));
   document.addEventListener('keydown', e => {
-    if (rec) return;
+    if (rec || $('#dlg-import').open) return;
     const mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
     const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
     if (ui.view === 'editor' && ed) {
@@ -2323,20 +2821,39 @@ function wireShell() {
       return;
     }
     if (mod && k === 'n') { e.preventDefault(); openEditor(null); }
-    else if (ui.view === 'rules' && ((mod && k === 'f') || (e.key === '/' && !typing))) { e.preventDefault(); $('#q').focus(); $('#q').select(); }
+    else if (ui.view === 'rules' && ui.mode === 'list' && ((mod && k === 'f') || (e.key === '/' && !typing))) { e.preventDefault(); $('#q').focus(); $('#q').select(); }
+    else if (ui.view === 'rules' && ui.mode === 'kbd' && e.key === 'Escape' && ui.sel && !typing) { e.preventDefault(); selectKey(null); }
   });
 }
-function applyTheme() {
+/* One theme in two colorings. Without a saved choice it follows the system; the bar button and
+   Settings → Appearance save one. ?theme=light|dark overrides both (for previews). */
+const darkMQ = window.matchMedia('(prefers-color-scheme: dark)');
+function effectiveTheme() {
   const forced = Q.get('theme');
-  const mq = window.matchMedia('(prefers-color-scheme: light)');
-  const set = () => { document.documentElement.dataset.theme = forced === 'light' || forced === 'dark' ? forced : mq.matches ? 'light' : 'dark'; };
-  set();
-  mq.addEventListener('change', set);
+  if (forced === 'light' || forced === 'dark') return forced;
+  return themePref === 'light' || themePref === 'dark' ? themePref : darkMQ.matches ? 'dark' : 'light';
+}
+function paintTheme() {
+  const t = effectiveTheme(), btn = $('#theme');
+  document.documentElement.dataset.theme = t;
+  put(btn, icon(t === 'dark' ? 'sun' : 'moon'));
+  btn.title = t === 'dark' ? 'Switch to the light theme' : 'Switch to the dark theme';
+  btn.setAttribute('aria-label', btn.title);
+  themeSync();
+}
+function setThemePref(p) { themePref = p; store.set('keyforge-theme', p); paintTheme(); }
+function applyTheme() {
+  const saved = store.get('keyforge-theme');
+  if (saved === 'light' || saved === 'dark') themePref = saved;
+  darkMQ.addEventListener('change', paintTheme);
+  paintTheme();
 }
 /* Preview hooks, for when the page is opened in a browser (mock host). Query string:
    view=rules|settings|editor   rule=<index>|new   preset=<key|times|text|turbo|toggle|auto|mouse|run|none|layer|profile|control|seq>
    mode=text   recording   tried   scroll=<px>   theme=dark|light   paused   errors   empty   rules=all   single
    elevated=0   driver=on|missing|unavailable   q=<search>   filter=on   toast   selftest
+   kbd (open the Keyboard view)   list   sel=<key name>   held=ctrl,k (hold those keys in the mock)
+   nokeys (the mock sees no key events)   import (run an import)   importfail (the mock import fails)
    #rules, #settings and #editor work as well. */
 function bootHooks() {
   const view = Q.get('view') || HASH;
@@ -2351,6 +2868,8 @@ function bootHooks() {
     if (Q.get('scroll')) $('#ed-main').scrollTop = int(Q.get('scroll'));
   }
   if (Q.has('toast')) { toast({ text: 'Deleted “F1 → Send Ctrl+Shift+T”.', action: { label: 'Undo', run() {} }, dwell: 600000 }); toast({ kind: 'warn', text: 'The game driver could not be installed.', dwell: 600000 }); }
+  if (Q.get('sel')) { ui.sel = normKey(Q.get('sel')); if (KB.built) renderKbd(); }
+  if (Q.has('import')) startImport();
   if (Q.has('selftest')) selfTest();
 }
 function selfTest() {
@@ -2458,6 +2977,7 @@ applyTheme();
 wireShell();
 wireRules();
 wireEditor();
+wireKbd();
 bridge.listen(onMsg);
 send('ready');
 })();

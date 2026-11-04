@@ -37,6 +37,8 @@ the network.
 | `openConfigFile` | | opens keyforge.conf in Notepad |
 | `openFolder` | | opens the folder holding keyforge.conf |
 | `exit` | | quits KeyForge |
+| `importKeys` | | shows a file picker, converts a Keyboard Mapper `keys.json` into rules and applies it; answers `imported`, then `state` |
+| `watchKeys` | `on` | starts or stops the live `keys` reports |
 
 `id` is the rule's `id` from the latest `state`. Ids change whenever `state` is sent, so the
 page must not keep one across a `state` message.
@@ -92,6 +94,8 @@ Sent after `ready` and after anything changes, including edits made to the file 
 | `captured` | `keys`, `key`, `mods` | answer to `record`: `keys` is `ctrl+shift+f5`, `key` is `f5`, `mods` is `ctrl+shift` (may be empty) |
 | `browsed` | `path` | answer to `browseProgram`; empty if cancelled |
 | `toast` | `text`, `kind` (`info` or `warn`) | a short notice to show |
+| `imported` | `ok`, `summary`, `notes` (array of strings), `error` | answer to `importKeys`; the page shows them in a dialog. An empty `summary`, `notes` and `error` with `ok:false` is read as a cancelled picker and shows nothing |
+| `keys` | `held` (config key names, e.g. `["ctrl","k"]`), `layers`, `profile`, `app`, `remapped`, `seen`, `paused` | live key state; sent only while `watchKeys` is on (every ~100 ms or on change) |
 
 ## Action syntax the page builds
 
@@ -119,3 +123,17 @@ Steps are separated by spaces. A step-by-step macro is just a sequence of them, 
 "press K and hold it for N ms" is written `down:K wait:N up:K`.
 
 Triggers: `up`, `ctrl+alt+up`, `tap:capslock`, `hold:capslock`, `double:rshift`, `j&k`.
+
+## Page-side conventions
+
+- The window has a Keyboard / List toggle on the Rules tab. While the Keyboard view is open the
+  page sends `watchKeys` `on:true`; it sends `on:false` when the view closes, the tab changes, the
+  document is hidden or the page unloads. A host should also stop reporting when the window hides.
+- `held` may use the generic modifier names (`ctrl`, `shift`, `alt`, `win`); the page lights both
+  the left and right key for those, and the exact `lctrl`/`rshift`-style names light one.
+- If `seen` stays 0 for about 4 seconds while the window has focus, the page shows a hint.
+- Theme: follows `prefers-color-scheme`; the bar button and Settings save a manual choice in
+  `localStorage` (`keyforge-theme`); the Keyboard/List choice is saved as `keyforge-mode`.
+- Mock host (no `window.chrome.webview`): simulates `keys` and `importKeys`. Preview parameters
+  are listed above `bootHooks()` in index.html: `?kbd`, `?list`, `?sel=f1`, `?held=ctrl,k`,
+  `?nokeys`, `?import`, `?importfail`, `?theme=light|dark`.
