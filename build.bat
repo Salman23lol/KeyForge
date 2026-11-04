@@ -26,10 +26,10 @@ if exist ui\index.html set PAGE=/dKF_UI_PAGE
 rc /nologo %PAGE% /foobj\app\keyforge.res src\keyforge.rc || exit /b 1
 
 cl %CFLAGS% /GL /Ithird_party\webview2 /Foobj\app\ /Febin\KeyForge.exe %CORE% src\winoutput.cpp src\gui.cpp ^
-    src\webui.cpp src\main.cpp obj\app\keyforge.res ^
+    src\webui.cpp src\addon.cpp src\main.cpp obj\app\keyforge.res ^
     /link /LTCG /SUBSYSTEM:WINDOWS /MANIFEST:EMBED /MANIFESTINPUT:app.manifest %LIBS% %WEBVIEW% || exit /b 1
 
-cl %CFLAGS% /Foobj\tests\ /Febin\keyforge_tests.exe %CORE% src\tests.cpp ^
+cl %CFLAGS% /Foobj\tests\ /Febin\keyforge_tests.exe %CORE% src\tests.cpp src\addon.cpp ^
     /link /SUBSYSTEM:CONSOLE %LIBS% || exit /b 1
 
 rem The optional game driver (Interception): its library and installer ship next to the exe.
