@@ -22,6 +22,7 @@
 #include "default_config.h"
 #include "engine.h"
 #include "executor.h"
+#include "importkeys.h"
 #include "keys.h"
 #include "winoutput.h"
 
@@ -32,6 +33,65 @@ namespace {
 const wchar_t kWindowClass[] = L"KeyForgeTray";
 const wchar_t kMutexName[] = L"Local\\KeyForge.SingleInstance";
 const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+
+// --import-keys <keys.json> [--config <out>]: converts Keyboard Mapper's keys.json into a
+// keyforge.conf and exits. Runs before any hook, tray icon or single-instance check.
+void say(const std::wstring& line) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) {
+        AttachConsole(ATTACH_PARENT_PROCESS);
+        out = GetStdHandle(STD_OUTPUT_HANDLE);
+    }
+    if (!out || out == INVALID_HANDLE_VALUE) return;
+    std::wstring text = line + L"\r\n";
+    DWORD n = 0, mode = 0;
+    if (GetConsoleMode(out, &mode)) {
+        WriteConsoleW(out, text.data(), (DWORD)text.size(), &n, nullptr);
+    } else {
+        int bytes = WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), nullptr, 0, nullptr, nullptr);
+        std::string utf8(bytes, 0);
+        WideCharToMultiByte(CP_UTF8, 0, text.data(), (int)text.size(), utf8.data(), bytes, nullptr, nullptr);
+        WriteFile(out, utf8.data(), (DWORD)utf8.size(), &n, nullptr);
+    }
+}
+
+int importKeysCommand(const std::wstring& keysPath, const std::wstring& outPath) {
+    HANDLE f = CreateFileW(keysPath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return say(L"Cannot read " + keysPath), 2;
+    std::string bytes;
+    char buf[8192];
+    DWORD got = 0;
+    while (ReadFile(f, buf, sizeof(buf), &got, nullptr) && got) bytes.append(buf, got);
+    CloseHandle(f);
+
+    std::wstring conf;
+    std::vector<std::wstring> notes;
+    bool ok = importKeysJson(utf8ToWide(bytes.data(), bytes.size()), conf, notes);
+    for (const std::wstring& n : notes) say(n);
+    if (!ok) return 1;
+
+    // An existing config is kept as a .bak, not overwritten.
+    if (GetFileAttributesW(outPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        std::wstring bak = outPath + L".bak";
+        if (!MoveFileExW(outPath.c_str(), bak.c_str(), MOVEFILE_REPLACE_EXISTING))
+            return say(L"Cannot back up " + outPath + L"; nothing was written."), 2;
+        say(L"The existing " + outPath + L" was kept as " + bak);
+    }
+    std::string utf8;
+    if (!conf.empty()) {
+        int n = WideCharToMultiByte(CP_UTF8, 0, conf.data(), (int)conf.size(), nullptr, 0, nullptr, nullptr);
+        utf8.resize(n);
+        WideCharToMultiByte(CP_UTF8, 0, conf.data(), (int)conf.size(), utf8.data(), n, nullptr, nullptr);
+    }
+    HANDLE o = CreateFileW(outPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD written = 0;
+    bool wrote = o != INVALID_HANDLE_VALUE && WriteFile(o, utf8.data(), (DWORD)utf8.size(), &written, nullptr) && written == utf8.size();
+    if (o != INVALID_HANDLE_VALUE) CloseHandle(o);
+    if (!wrote) return say(L"Cannot write " + outPath), 2;
+    say(L"Wrote " + outPath);
+    return 0;
+}
 
 // Messages posted to the engine thread.
 enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_QUIT };
@@ -667,6 +727,19 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool restart = false, trayOnly = false, noElevate = false;
     int argc = 0;
     if (LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc)) {
+        // Command-line conversion mode: no hook, tray or single-instance setup.
+        for (int i = 1; i < argc; ++i) {
+            if (wcscmp(argv[i], L"--import-keys")) continue;
+            if (i + 1 >= argc) {
+                say(L"Usage: KeyForge.exe --import-keys <keys.json> [--config <out>]");
+                return 2;
+            }
+            std::wstring keysPath = argv[i + 1], outPath = g_confPath;
+            for (int j = 1; j + 1 < argc; ++j)
+                if (!wcscmp(argv[j], L"--config")) outPath = argv[j + 1];
+            LocalFree(argv);
+            return importKeysCommand(keysPath, outPath);
+        }
         for (int i = 1; i < argc; ++i) {
             if (!wcscmp(argv[i], L"--restart")) restart = true;
             else if (!wcscmp(argv[i], L"--no-elevate")) noElevate = true;  // tests, or by choice

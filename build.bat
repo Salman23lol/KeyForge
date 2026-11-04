@@ -15,7 +15,7 @@ if not exist obj\app mkdir obj\app
 if not exist obj\tests mkdir obj\tests
 
 set CFLAGS=/nologo /std:c++20 /EHsc /W4 /utf-8 /O2 /MT /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN
-set CORE=src\keys.cpp src\config.cpp src\confdoc.cpp src\json.cpp src\executor.cpp src\engine.cpp
+set CORE=src\keys.cpp src\config.cpp src\confdoc.cpp src\json.cpp src\executor.cpp src\engine.cpp src\importkeys.cpp
 set LIBS=user32.lib shell32.lib gdi32.lib advapi32.lib winmm.lib comctl32.lib comdlg32.lib uxtheme.lib
 rem The window is a web page in a WebView2 control. Its loader is linked in, so no DLL ships.
 set WEBVIEW=ole32.lib shlwapi.lib dwmapi.lib version.lib third_party\webview2\WebView2LoaderStatic.lib

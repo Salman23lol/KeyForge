@@ -55,4 +55,21 @@ private:
     bool comma_ = false;
 };
 
+// A whole JSON document as a tree, for files that nest (the importer reads Keyboard Mapper's
+// keys.json with it). The flat JsonObject above stays what the window's messages use.
+struct JsonNode {
+    enum Type { Null, Bool, Number, String, Array, Object };
+    Type type = Null;
+    bool flag = false;
+    double number = 0;
+    std::wstring text;
+    std::vector<JsonNode> items;     // Array: the elements. Object: the member values.
+    std::vector<std::wstring> keys;  // Object: the member names, parallel to items.
+
+    // Object member by name (the last one if repeated), or null.
+    const JsonNode* get(const wchar_t* key) const;
+};
+
+bool parseJsonTree(const std::wstring& json, JsonNode& out);  // false if it is malformed
+
 }  // namespace kf
