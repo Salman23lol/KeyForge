@@ -1,6 +1,6 @@
 # Plan: KeyForge × Keyboard Mapper → one Audio Chill add-on
 
-Written 2026-11-04. Status: **plan only — nothing changed yet.**
+Written 2026-11-04. Status: **Phase 1 done (2026-11-04); Phases 2 and 3 not started.**
 
 ## Goal
 
@@ -30,6 +30,11 @@ add-on plumbing**. So the engine stays C++ (KeyForge) and the Rust `keys` crate 
 at the end.
 
 ## Phase 1 — Merge Keyboard Mapper into KeyForge (KeyForge repo, standalone still works)
+
+> **Done 2026-11-04.** keys.json importer (+ `--import-keys`, Import button), full-size on-screen keyboard
+> with live key lighting, and the Audio Chill look are merged on `main`; 1358 checks pass. Not yet run
+> inside the real WebView2 window with the hook live — see the Phase 1 notes in the commit messages.
+> Not done from the original list: nothing; "Ship as KeyForge 1.3" is waiting for you to try it.
 
 1. **`keys.json` import.** `KeyForge --import-keys <keys.json>` (and an Import button)
    converts Keyboard Mapper's profiles/remaps/double-taps/layers into `keyforge.conf`:

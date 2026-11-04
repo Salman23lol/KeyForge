@@ -185,6 +185,23 @@ removing the driver; **Remove game driver** in the tray menu uninstalls it.
 Driver mode has been built and its fallback tested, but it has not been run with the driver
 installed.
 
+## Coming from Audio Chill's Keyboard Mapper
+
+KeyForge can take over the mappings you made in Audio Chill's Keyboard Mapper add-on.
+
+- In the window, press **Import from Keyboard Mapper** and pick `keys.json` (the open dialog starts
+  in Audio Chill's folder). The rules are added to `keyforge.conf` as one block marked
+  `# ---- imported from Keyboard Mapper ----`; nothing you already have is rewritten.
+- From a command line: `KeyForge.exe --import-keys keys.json [--config out.conf]` writes the
+  converted file and prints what it did and what it had to skip (an existing output file is kept as `.bak`).
+- Per-app profiles become `[app:exe]` sections, other profiles `[profile:name]`, layers
+  `hold:key = layer:name` plus a `[layer:name]` section, double-taps `double:key`, and switched-off
+  entries come across switched off.
+
+The **Keyboard** view of the window is a full-size on-screen keyboard: click a key to see and
+edit its rules, and while it is open the keys you press light up, with the active layers, profile
+and program in a status line (`watchKeys` / `keys` in ui/BRIDGE.md).
+
 ## Speed
 
 Rules without waits are answered inside the keyboard hook itself, on a time-critical thread,

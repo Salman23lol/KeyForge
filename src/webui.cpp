@@ -24,6 +24,7 @@
 
 #include "app.h"
 #include "confdoc.h"
+#include "importkeys.h"
 #include "json.h"
 #include "keys.h"
 
@@ -283,6 +284,69 @@ void browseProgram() {
     post(w);
 }
 
+bool readFile(const std::wstring& path, std::string& bytes);  // defined below
+
+// "Import from Keyboard Mapper": pick its keys.json, convert it, and add the rules to
+// keyforge.conf as one clearly marked block the user can delete. Answers with "imported".
+void importKeys() {
+    wchar_t path[MAX_PATH * 2] = L"";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_wnd;
+    ofn.lpstrTitle = L"Choose the Keyboard Mapper keys.json to import";
+    ofn.lpstrFilter = L"Keyboard Mapper settings\0keys.json;*.json\0All files\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = ARRAYSIZE(path);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    // Start where Audio Chill keeps it, so most people only press Open.
+    std::wstring start;
+    wchar_t roaming[MAX_PATH] = L"";
+    if (GetEnvironmentVariableW(L"APPDATA", roaming, MAX_PATH)) {
+        start = std::wstring(roaming) + L"\\com.audiomultiout.app";
+        ofn.lpstrInitialDir = start.c_str();
+    }
+
+    JsonWriter w;
+    w.beginObject().str(L"type", L"imported");
+    if (!GetOpenFileNameW(&ofn)) {  // cancelled: the page shows nothing
+        w.flag(L"ok", false).str(L"summary", L"").beginArray(L"notes").endArray().str(L"error", L"").endObject();
+        return post(w);
+    }
+
+    std::wstring error, conf;
+    std::vector<std::wstring> notes;
+    std::string bytes;
+    bool ok = false;
+    if (!readFile(path, bytes)) {
+        error = L"That file could not be read.";
+    } else {
+        std::wstring text;
+        int n = MultiByteToWideChar(CP_UTF8, 0, bytes.data(), (int)bytes.size(), nullptr, 0);
+        text.resize(n > 0 ? n : 0);
+        if (n > 0) MultiByteToWideChar(CP_UTF8, 0, bytes.data(), (int)bytes.size(), text.data(), n);
+        if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);  // a byte-order mark
+        ok = kf::importKeysJson(text, conf, notes);
+        if (!ok) error = L"That does not look like a Keyboard Mapper keys.json.";
+    }
+    if (ok) {
+        // Added after what the user already has; nothing of theirs is rewritten.
+        if (!g_doc.load(app::confPath())) {
+            error = kNoSave, ok = false;
+        } else {
+            std::wstring merged = g_doc.text();
+            if (!merged.empty() && merged.back() != L'\n') merged += L"\r\n";
+            merged += L"\r\n# ---- imported from Keyboard Mapper ----\r\n" + conf;
+            g_doc.parse(merged);
+            if (!commit()) error = kNoSave, ok = false;
+        }
+    }
+    w.flag(L"ok", ok).str(L"summary", notes.empty() ? L"" : notes.back());
+    w.beginArray(L"notes");
+    for (size_t i = 0; i + 1 < notes.size(); ++i) w.str(nullptr, notes[i]);
+    w.endArray().str(L"error", error).endObject();
+    post(w);
+}
+
 void onMessage(const std::wstring& json) {
     JsonObject m;
     if (!m.parse(json)) return;
@@ -349,6 +413,8 @@ void onMessage(const std::wstring& json) {
     } else if (cmd == L"openFolder") {
         state = false;
         app::openFolder();
+    } else if (cmd == L"importKeys") {
+        importKeys();  // and the list refreshes below, whatever happened
     } else if (cmd == L"exit") {
         state = false;
         app::quit();
