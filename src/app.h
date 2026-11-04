@@ -10,7 +10,7 @@
 // What the windows (webui.cpp, gui.cpp) need from the shell (main.cpp). UI thread only.
 namespace app {
 
-constexpr wchar_t kVersion[] = L"1.2";
+constexpr wchar_t kVersion[] = L"1.3";
 
 
 const std::wstring& confPath();

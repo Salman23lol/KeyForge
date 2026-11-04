@@ -202,6 +202,14 @@ The **Keyboard** view of the window is a full-size on-screen keyboard: click a k
 edit its rules, and while it is open the keys you press light up, with the active layers, profile
 and program in a status line (`watchKeys` / `keys` in ui/BRIDGE.md).
 
+## As an Audio Chill add-on
+
+KeyForge also runs as the **KeyForge** add-on inside [Audio Chill](https://github.com/Salman23lol/audio-multiout-releases):
+`KeyForge.exe --addon --data-dir <dir> --addon-dir <dir>` is the same engine without a tray icon or window,
+driven over stdin/stdout (ui/ADDON-PROTOCOL.md). The page is the one in `ui/index.html`; inside Audio Chill it
+takes the app's colours and fonts. Mappings made in Audio Chill's old Keyboard Mapper are converted on first run.
+Inside Audio Chill the add-on runs without administrator rights, so it does not reach windows running as administrator.
+
 ## Speed
 
 Rules without waits are answered inside the keyboard hook itself, on a time-critical thread,

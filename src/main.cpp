@@ -724,7 +724,42 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+// Audio Chill's Keyboard Mapper add-on (the one KeyForge replaces) kept keys.json in this same
+// folder. The first time KeyForge runs as that add-on, with no keyforge.conf yet, the old mappings
+// are converted so nothing a user set up is lost. keys.json stays where it is as a backup.
+bool migrateKeysJson() {
+    if (!g_addon) return false;
+    std::wstring keys = g_dataDir + L"\\keys.json";
+    HANDLE f = CreateFileW(keys.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return false;
+    std::string bytes;
+    char buf[8192];
+    DWORD got = 0;
+    while (ReadFile(f, buf, sizeof(buf), &got, nullptr) && got) bytes.append(buf, got);
+    CloseHandle(f);
+    std::wstring text = utf8ToWide(bytes.data(), bytes.size());
+    if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
+    std::wstring conf;
+    std::vector<std::wstring> notes;
+    if (!importKeysJson(text, conf, notes) || conf.empty()) {
+        logLine(L"keys.json could not be converted; starting with the default rules");
+        return false;
+    }
+    int n = WideCharToMultiByte(CP_UTF8, 0, conf.data(), (int)conf.size(), nullptr, 0, nullptr, nullptr);
+    std::string utf8(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, conf.data(), (int)conf.size(), utf8.data(), n, nullptr, nullptr);
+    HANDLE o = CreateFileW(g_confPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (o == INVALID_HANDLE_VALUE) return false;
+    DWORD written;
+    WriteFile(o, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
+    CloseHandle(o);
+    logLine(L"Your key mappings moved from the Keyboard Mapper: " + (notes.empty() ? std::wstring() : notes.back()));
+    return true;
+}
+
 void writeDefaultConfig() {
+    if (migrateKeysJson()) return;  // only ever when keyforge.conf does not exist yet (CREATE_NEW)
     HANDLE f = CreateFileW(g_confPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (f == INVALID_HANDLE_VALUE) return;
     DWORD written;

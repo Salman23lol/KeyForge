@@ -5,6 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>KeyForge</title>
 <style>
+/* Inside Audio Chill the two fonts come with the add-on (the file is built into the exe elsewhere,
+   where these 404 quietly and the font stacks below take over). */
+@font-face { font-family: 'Metrophobic'; src: url(fonts/metrophobic.woff2) format('woff2'); font-display: swap; }
+@font-face { font-family: 'Red Hat Display'; src: url(fonts/redhat.woff2) format('woff2'); font-weight: 300 900; font-display: swap; }
 /* KeyForge window on Audio Chill's design tokens: one icy theme, light and dark.
  * Light and dark follow prefers-color-scheme; a manual choice (bar button, Settings) wins.
  * The variables --paper ... --bad are the shared tokens. The --color-* names below are aliases
@@ -2926,7 +2930,7 @@ function buildSettings() {
       srow('Theme', 'Follows your system unless you pick one. The button in the top bar switches it too.', themeSeg).el,
     ]),
     group('Windows and games', [
-      srow('Start with Windows', 'KeyForge starts when you sign in. Windows asks for administrator rights each time.', auto).el,
+      FRAMED ? null : srow('Start with Windows', 'KeyForge starts when you sign in. Windows asks for administrator rights each time.', auto).el,
       FRAMED ? null : admin.el, drv.el, useRow.el,
     ]),
     group('Files', [
