@@ -19,6 +19,9 @@
 #include <string>
 #include <vector>
 
+#include <commdlg.h>
+
+#include "addon.h"
 #include "app.h"
 #include "config.h"
 #include "default_config.h"
@@ -34,6 +37,7 @@ namespace {
 
 const wchar_t kWindowClass[] = L"KeyForgeTray";
 const wchar_t kMutexName[] = L"Local\\KeyForge.SingleInstance";
+const wchar_t kAddonMutexName[] = L"Local\\KeyForge.AddonInstance";
 const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 // --import-keys <keys.json> [--config <out>]: converts Keyboard Mapper's keys.json into a
@@ -98,7 +102,7 @@ int importKeysCommand(const std::wstring& keysPath, const std::wstring& outPath)
 // Messages posted to the engine thread.
 enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_LAYERS, TM_QUIT };
 // Messages posted to the tray window.
-enum : UINT { UM_TRAY = WM_APP + 20, UM_STATE, UM_RELOAD, UM_EXIT, UM_SHOW };
+enum : UINT { UM_TRAY = WM_APP + 20, UM_STATE, UM_RELOAD, UM_EXIT, UM_SHOW, UM_ADDON_LINE, UM_ADDON_EOF };
 
 enum : UINT {
     ID_ENABLED = 1, ID_EDIT, ID_RELOAD, ID_PROBLEMS, ID_FOLDER, ID_AUTOSTART, ID_ADMIN, ID_EXIT, ID_OPEN, ID_DRIVER,
@@ -132,6 +136,9 @@ bool g_customConf = false;
 bool g_trayOnly = false;
 bool g_classic = false;   // use the classic window: --classic, or WebView2 did not start
 bool g_devTools = false;
+bool g_addon = false;     // --addon: headless, driven over stdin/stdout (ui/ADDON-PROTOCOL.md)
+bool g_noHook = false;    // add-on mode with a standalone KeyForge running: serve requests, no hook
+std::wstring g_dataDir, g_addonDir;
 std::wstring g_pagePath;  // --page: show this file in the web window, not the built-in page
 std::shared_ptr<const Config> g_cfg;
 ULONGLONG g_confStamp = 0;
@@ -275,12 +282,12 @@ DWORD WINAPI engineThread(void*) {
     MSG msg;
     PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);  // creates the message queue
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
-    g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, hookProc, GetModuleHandleW(nullptr), 0);
+    if (!g_noHook) g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, hookProc, GetModuleHandleW(nullptr), 0);
     SetEvent(g_engineReady);
 
     // Hook calls arrive inside the wait/peek below. The wait also wakes for the engine's own
     // deadline (tap-or-hold and chord timeouts).
-    bool running = g_hook != nullptr;
+    bool running = g_hook != nullptr || g_noHook;
     while (running) {
         DWORD timeout = INFINITE;
         if (int64_t d = g_engine.deadline()) {
@@ -376,6 +383,7 @@ HICON makeIcon(bool active) {
 }
 
 void updateTray() {
+    if (g_addon) return;
     g_nid.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     g_nid.hIcon = g_paused ? g_iconOff : g_iconOn;
     std::wstring tip = L"KeyForge";
@@ -387,6 +395,7 @@ void updateTray() {
 }
 
 void balloon(const std::wstring& title, const std::wstring& text, bool warning) {
+    if (g_addon) return;  // no tray; problems are in the state
     g_nid.uFlags = NIF_INFO;
     wcsncpy_s(g_nid.szInfoTitle, title.c_str(), _TRUNCATE);
     wcsncpy_s(g_nid.szInfo, text.c_str(), _TRUNCATE);
@@ -454,6 +463,135 @@ void reportForegroundApp() {
 }
 
 void CALLBACK foregroundChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { reportForegroundApp(); }
+
+// ---------------------------------------------------------------- add-on mode
+
+std::unique_ptr<addon::Core> g_core;
+std::mutex g_outLock;
+HANDLE g_stdout;
+std::wstring g_logPath;
+std::atomic<bool> g_stdinClosed{false};
+
+void logLine(const std::wstring& text) {
+    if (g_logPath.empty()) return;
+    SYSTEMTIME t;
+    GetLocalTime(&t);
+    wchar_t stamp[40];
+    swprintf_s(stamp, L"%04d-%02d-%02d %02d:%02d:%02d ", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
+    std::wstring line = stamp + text + L"\r\n";
+    int n = WideCharToMultiByte(CP_UTF8, 0, line.data(), (int)line.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, line.data(), (int)line.size(), u.data(), n, nullptr, nullptr);
+    HANDLE f = CreateFileW(g_logPath.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) return;
+    DWORD w;
+    WriteFile(f, u.data(), (DWORD)u.size(), &w, nullptr);
+    CloseHandle(f);
+}
+
+// The only writer to stdout: lines are queued here and a writer thread writes them, so a host
+// that is slow to read can never block the UI thread (and EOF on stdin still ends the process).
+std::mutex g_outQueueLock;
+std::vector<std::string> g_outQueue;
+HANDLE g_outWake;
+
+void writeLine(const std::wstring& line) {
+    if (line.empty() || g_stdinClosed) return;
+    int n = WideCharToMultiByte(CP_UTF8, 0, line.data(), (int)line.size(), nullptr, 0, nullptr, nullptr);
+    std::string u(n, 0);
+    WideCharToMultiByte(CP_UTF8, 0, line.data(), (int)line.size(), u.data(), n, nullptr, nullptr);
+    u += '\n';
+    {
+        std::lock_guard<std::mutex> lock(g_outQueueLock);
+        g_outQueue.push_back(std::move(u));
+    }
+    SetEvent(g_outWake);
+}
+
+DWORD WINAPI stdoutThread(void*) {
+    for (;;) {
+        WaitForSingleObject(g_outWake, INFINITE);
+        for (;;) {
+            std::string u;
+            {
+                std::lock_guard<std::mutex> lock(g_outQueueLock);
+                if (g_outQueue.empty()) break;
+                u = std::move(g_outQueue.front());
+                g_outQueue.erase(g_outQueue.begin());
+            }
+            if (!g_stdout || g_stdout == INVALID_HANDLE_VALUE) continue;
+            const char* p = u.data();
+            size_t left = u.size();
+            while (left) {
+                DWORD w = 0;
+                if (!WriteFile(g_stdout, p, (DWORD)left, &w, nullptr) || !w) break;
+                p += w, left -= w;
+            }
+        }
+    }
+}
+
+std::wstring pickFileDialog(bool keysJson) {
+    wchar_t path[MAX_PATH * 2] = L"";
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.lpstrFilter = keysJson ? L"Keyboard Mapper settings\0keys.json;*.json\0All files\0*.*\0"
+                               : L"Programs\0*.exe;*.bat;*.cmd;*.lnk\0All files\0*.*\0";
+    ofn.lpstrTitle = keysJson ? L"Choose the Keyboard Mapper keys.json to import" : nullptr;
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = ARRAYSIZE(path);
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) path[0] = 0;
+    return path;
+}
+
+struct ShellHost : addon::Host {
+    std::wstring confPath() override { return g_confPath; }
+    std::shared_ptr<const Config> config() override { return g_cfg; }
+    bool paused() override { return g_paused; }
+    int profile() override { return g_profile; }
+    bool elevated() override { return app::elevated(); }
+    bool autostart() override { return false; }  // not offered inside Audio Chill
+    int driver() override { return (int)app::driverState(); }
+    std::vector<std::wstring> runningApps() override { return app::runningApps(); }
+    app::Live live() override { return app::live(); }
+    bool reload() override { return loadConfig(false); }
+    void togglePause() override { app::togglePause(); }
+    void setProfile(int i) override { app::setProfile(i); }
+    void setAutostart(bool) override {}
+    void installDriver() override { app::installDriver(nullptr); }
+    void capture(bool on) override { app::capture(on ? g_hwnd : nullptr); }
+    void watchTimer(bool on) override {
+        if (on) SetTimer(g_hwnd, 2, 100, nullptr);
+        else KillTimer(g_hwnd, 2);
+    }
+    void editFile() override { app::editFile(); }
+    void openFolder() override { app::openFolder(); }
+    std::wstring pickFile(bool keysJson) override { return pickFileDialog(keysJson); }
+} g_shellHost;
+
+// Reads JSON lines from stdin and hands each to the UI thread. EOF means Audio Chill is gone.
+DWORD WINAPI stdinThread(void*) {
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    std::string buf;
+    char chunk[8192];
+    DWORD got = 0;
+    while (in && in != INVALID_HANDLE_VALUE && ReadFile(in, chunk, sizeof(chunk), &got, nullptr) && got) {
+        buf.append(chunk, got);
+        size_t nl;
+        while ((nl = buf.find('\n')) != std::string::npos) {
+            std::string line = buf.substr(0, nl);
+            buf.erase(0, nl + 1);
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            if (line.empty()) continue;
+            PostMessageW(g_hwnd, UM_ADDON_LINE, 0, (LPARAM) new std::string(std::move(line)));
+        }
+    }
+    g_stdinClosed = true;
+    PostMessageW(g_hwnd, UM_ADDON_EOF, 0, 0);
+    return 0;
+}
 
 // ---------------------------------------------------------------- tray window
 
@@ -539,6 +677,21 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case UM_RELOAD:
             loadConfig(true);
             return 0;
+        case UM_ADDON_LINE: {
+            std::unique_ptr<std::string> line((std::string*)lp);
+            if (g_core) {
+                writeLine(g_core->handle(utf8ToWide(line->data(), line->size())));
+                g_core->afterReply();
+            }
+            return 0;
+        }
+        case UM_ADDON_EOF:
+            logLine(L"stdin closed, exiting");
+            DestroyWindow(hwnd);
+            return 0;
+        case gui::UM_CAPTURED:
+            if (g_core) g_core->onCaptured((uint16_t)wp, (uint8_t)lp);
+            return 0;
         case UM_EXIT:
         case WM_CLOSE:
             DestroyWindow(hwnd);
@@ -547,6 +700,10 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             onCommand(LOWORD(wp));
             return 0;
         case WM_TIMER:
+            if (wp == 2) {
+                if (g_core) g_core->tick();
+                return 0;
+            }
             // The config file changed on disk. Editors often write in several steps, so the
             // read is retried a few times before giving up.
             KillTimer(hwnd, 1);
@@ -556,7 +713,7 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         case WM_DESTROY:
-            Shell_NotifyIconW(NIM_DELETE, &g_nid);
+            if (!g_addon) Shell_NotifyIconW(NIM_DELETE, &g_nid);
             PostQuitMessage(0);
             return 0;
     }
@@ -749,6 +906,7 @@ void show() {
 
 // Only one of the two has a window; the other ignores the call.
 void refresh() {
+    if (g_core) g_core->refresh();
     webui::refresh();
     gui::refresh();
 }
@@ -791,6 +949,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             else if (!wcscmp(argv[i], L"--classic")) g_classic = true;  // the Win32 window, not the web one
             else if (!wcscmp(argv[i], L"--devtools")) g_devTools = true;  // F12 and Inspect in the web window
             else if (!wcscmp(argv[i], L"--page") && i + 1 < argc) g_pagePath = argv[++i];  // for working on the page
+            else if (!wcscmp(argv[i], L"--addon")) g_addon = true;
+            else if (!wcscmp(argv[i], L"--data-dir") && i + 1 < argc) g_dataDir = argv[++i];
+            else if (!wcscmp(argv[i], L"--addon-dir") && i + 1 < argc) g_addonDir = argv[++i];
             else if (!wcscmp(argv[i], L"--config") && i + 1 < argc) g_confPath = argv[++i], g_customConf = true;
         }
         LocalFree(argv);
@@ -810,7 +971,35 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
             if (alreadyRunning && mutex) CloseHandle(mutex);
         }
     };
-    takeMutex(restart ? 50 : 1);
+    if (g_addon) {
+        noElevate = true;
+        if (g_dataDir.empty()) g_dataDir = g_exePath.substr(0, g_exePath.find_last_of(L'\\'));
+        while (g_dataDir.size() > 3 && g_dataDir.back() == L'\\') g_dataDir.pop_back();
+        CreateDirectoryW(g_dataDir.c_str(), nullptr);
+        CreateDirectoryW((g_dataDir + L"\\logs").c_str(), nullptr);
+        g_confPath = g_dataDir + L"\\keyforge.conf";
+        g_customConf = true;
+        g_logPath = g_dataDir + L"\\logs\\addon-keyboard.log";
+        g_stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+        g_outWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        CreateThread(nullptr, 0, stdoutThread, nullptr, 0, nullptr);
+        logLine(L"add-on starting, data dir " + g_dataDir);
+        // A standalone KeyForge owns the keyboard hook: do not fight it.
+        SetLastError(0);
+        HANDLE other = OpenMutexW(SYNCHRONIZE, FALSE, kMutexName);
+        if (other || GetLastError() == ERROR_ACCESS_DENIED) {
+            if (other) CloseHandle(other);
+            g_noHook = true;
+        }
+        mutex = CreateMutexW(nullptr, TRUE, kAddonMutexName);
+        if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
+            logLine(L"another add-on instance is running");
+            return 0;
+        }
+        alreadyRunning = false;
+    }
+
+    if (!g_addon) takeMutex(restart ? 50 : 1);
     if (alreadyRunning) {
         // Starting KeyForge again just brings the running one's window up.
         if (HWND running = FindWindowW(kWindowClass, nullptr)) PostMessageW(running, UM_SHOW, 0, 0);
@@ -834,7 +1023,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_LISTVIEW_CLASSES | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&icc);
     timeBeginPeriod(1);  // millisecond-accurate waits for macros and tap/hold timing
-    if (!g_customConf) writeDefaultConfig();
+    if (!g_customConf || g_addon) writeDefaultConfig();
     driverStart(g_exePath.substr(0, g_exePath.find_last_of(L'\\') + 1) + L"interception.dll");
 
     WNDCLASSW wc{};
@@ -848,7 +1037,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     ChangeWindowMessageFilterEx(g_hwnd, UM_SHOW, MSGFLT_ALLOW, nullptr);
     g_iconOn = makeIcon(true);
     g_iconOff = makeIcon(false);
-    addTray();
+    if (!g_addon) addTray();
 
     g_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     g_engineReady = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -860,13 +1049,22 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     WaitForSingleObject(g_engineReady, INFINITE);
     HANDLE worker = CreateThread(nullptr, 0, workerThread, nullptr, 0, nullptr);
 
-    if (!g_hook) {
+    if (g_addon) {
+        g_core = std::make_unique<addon::Core>(g_shellHost, writeLine);
+        if (g_noHook) {
+            logLine(L"standalone KeyForge is running; no hook installed");
+            g_core->toast(L"Close the standalone KeyForge first", true);
+        } else if (!g_hook) {
+            g_core->toast(L"Windows refused the keyboard hook", true);
+        }
+        if (!loadConfig(false)) logLine(L"could not read keyforge.conf");
+    } else if (!g_hook) {
         MessageBoxW(nullptr, L"Windows refused the keyboard hook, so KeyForge cannot run.", L"KeyForge", MB_OK | MB_ICONERROR);
     } else if (!loadConfig(false)) {
         balloon(L"KeyForge", L"Could not read keyforge.conf.", true);
     }
     reportForegroundApp();
-    if (g_hook && !trayOnly) ui::show();
+    if (g_hook && !trayOnly && !g_addon) ui::show();
     HWINEVENTHOOK winEvent = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr, foregroundChanged, 0, 0,
                                              WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
 
@@ -875,7 +1073,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
                                                 FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE);
     DWORD handles = watch != INVALID_HANDLE_VALUE ? 1 : 0;
 
-    bool running = g_hook != nullptr;
+    HANDLE reader = nullptr;
+    if (g_addon) reader = CreateThread(nullptr, 0, stdinThread, nullptr, 0, nullptr);
+    bool running = g_hook != nullptr || g_addon;
     while (running) {
         DWORD r = MsgWaitForMultipleObjects(handles, &watch, FALSE, INFINITE, QS_ALLINPUT);
         if (handles && r == WAIT_OBJECT_0) {
@@ -901,8 +1101,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     SetEvent(g_wake);
     WaitForSingleObject(worker, 2000);
     if (IsWindow(g_hwnd)) DestroyWindow(g_hwnd);
+    g_core.reset();
     driverStop();
     timeEndPeriod(1);
+    if (g_addon) logLine(L"add-on stopped");
+    if (reader) TerminateThread(reader, 0);
     ReleaseMutex(mutex);
     CloseHandle(mutex);
     return 0;

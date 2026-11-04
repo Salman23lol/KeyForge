@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "addon.h"
 #include "confdoc.h"
 #include "config.h"
 #include "default_config.h"
@@ -1500,6 +1501,192 @@ void testJsonTree() {
     EXPECT(!parseJsonTree(deep, n));  // nesting is bounded, not a stack overflow
 }
 
+
+struct FakeHost : addon::Host {
+    std::wstring path;
+    std::shared_ptr<const Config> cfg;
+    bool isPaused = false;
+    int prof = 0, toggles = 0, captures = 0, watches = 0;
+    std::wstring picked;
+    std::wstring confPath() override { return path; }
+    std::shared_ptr<const Config> config() override { return cfg; }
+    bool paused() override { return isPaused; }
+    int profile() override { return prof; }
+    bool elevated() override { return false; }
+    bool autostart() override { return false; }
+    int driver() override { return 2; }
+    std::vector<std::wstring> runningApps() override { return {L"a.exe"}; }
+    app::Live live() override { return {}; }
+    bool reload() override {
+        cfg = loadConfigFile(path);
+        return cfg != nullptr;
+    }
+    void togglePause() override { ++toggles; isPaused = !isPaused; }
+    void setProfile(int i) override { prof = i; }
+    void setAutostart(bool) override {}
+    void installDriver() override {}
+    void capture(bool on) override { captures += on ? 1 : -1; }
+    void watchTimer(bool on) override { watches += on ? 1 : -1; }
+    void editFile() override {}
+    void openFolder() override {}
+    std::wstring pickFile(bool) override { return picked; }
+};
+
+bool has(const std::wstring& s, const wchar_t* part) { return s.find(part) != std::wstring::npos; }
+
+void testAddon() {
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    std::wstring dir = std::wstring(tmp) + L"kf_addon_test_" + std::to_wstring(GetCurrentProcessId());
+    CreateDirectoryW(dir.c_str(), nullptr);
+    FakeHost host;
+    host.path = dir + L"\\keyforge.conf";
+    HANDLE f = CreateFileW(host.path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    DWORD w;
+    WriteFile(f, kDefaultConfig, (DWORD)(sizeof(kDefaultConfig) - 1), &w, nullptr);
+    CloseHandle(f);
+    host.reload();
+    std::vector<std::wstring> events;
+    addon::Core core(host, [&](const std::wstring& l) { events.push_back(l); });
+
+    std::wstring r = core.handle(L"{\"id\":1,\"method\":\"ready\",\"params\":null}");
+    EXPECT(r.rfind(L"{\"id\":1,\"result\":{\"version\":", 0) == 0);
+    EXPECT(has(r, L"\"rules\":[") && has(r, L"\"driver\":\"unavailable\"") && !has(r, L"\"type\""));
+    EXPECT(core.handle(L"{\"id\":\"x\",\"method\":\"nope\"}") == L"{\"id\":\"x\",\"error\":\"unknown method nope\"}");
+    EXPECT(has(core.handle(L"not json"), L"\"error\""));
+    EXPECT(has(core.handle(L"[1,2]"), L"malformed request"));
+    EXPECT(has(core.handle(L"{\"id\":3}"), L"\"id\":3,\"error\""));
+
+    r = core.handle(L"{\"id\":2,\"method\":\"validate\",\"params\":{\"req\":1,\"section\":\"global\",\"trigger\":\"f13\",\"action\":\"esc\"}}");
+    EXPECT(r == L"{\"id\":2,\"result\":{\"error\":\"\"}}");
+    r = core.handle(L"{\"id\":2,\"method\":\"validate\",\"params\":{\"section\":\"global\",\"trigger\":\"f13\",\"action\":\"bogus_key_zz\"}}");
+    EXPECT(!has(r, L"\"error\":\"\""));
+
+    r = core.handle(L"{\"id\":4,\"method\":\"saveRule\",\"params\":{\"req\":7,\"id\":-1,\"section\":\"global\",\"trigger\":\"f13\",\"action\":\"esc\",\"note\":\"n\"}}");
+    EXPECT(has(r, L"\"ok\":true,\"error\":\"\",\"state\":{") && has(r, L"\"trigger\":\"f13\""));
+    r = core.handle(L"{\"id\":5,\"method\":\"saveRule\",\"params\":{\"id\":-1,\"section\":\"global\",\"trigger\":\"f13\",\"action\":\"bogus_key_zz\"}}");
+    EXPECT(has(r, L"\"ok\":false"));
+
+    // find the id (line) of the new rule
+    DocRule mine;
+    {
+        ConfDoc d;
+        EXPECT(d.load(host.path));
+        bool found = false;
+        for (const DocRule& x : d.rules())
+            if (x.trigger == L"f13") mine = x, found = true;
+        EXPECT(found);
+    }
+    std::wstring idp = L"\"params\":{\"id\":" + std::to_wstring(mine.line);
+    r = core.handle(L"{\"id\":6,\"method\":\"toggleRule\"," + idp + L",\"enabled\":false}}");
+    EXPECT(has(r, L"\"result\":{\"version\"") && has(r, L"\"enabled\":false"));
+    r = core.handle(L"{\"id\":7,\"method\":\"duplicateRule\"," + idp + L"}}");
+    {
+        ConfDoc d;
+        d.load(host.path);
+        int n = 0;
+        for (const DocRule& x : d.rules()) n += x.trigger == L"f13";
+        EXPECT(n == 2);
+        for (const DocRule& x : d.rules())
+            if (x.trigger == L"f13") mine = x;  // first one is the original
+    }
+    r = core.handle(L"{\"id\":8,\"method\":\"deleteRule\",\"params\":{\"id\":" + std::to_wstring(mine.line) + L"}}");
+    {
+        ConfDoc d;
+        d.load(host.path);
+        int n = 0;
+        for (const DocRule& x : d.rules()) n += x.trigger == L"f13";
+        EXPECT(n == 1);
+    }
+    r = core.handle(L"{\"id\":9,\"method\":\"deleteRule\",\"params\":{\"id\":99999}}");  // stale: toast + state
+    EXPECT(has(r, L"\"result\"") && !events.empty() && has(events.back(), L"\"event\":\"toast\""));
+
+    r = core.handle(L"{\"id\":10,\"method\":\"setSetting\",\"params\":{\"key\":\"tap_ms\",\"value\":\"333\"}}");
+    EXPECT(has(r, L"\"tap_ms\":333"));
+    size_t before = events.size();
+    r = core.handle(L"{\"id\":11,\"method\":\"setSetting\",\"params\":{\"key\":\"tap_ms\",\"value\":\"abc\"}}");
+    EXPECT(events.size() == before + 1 && has(events.back(), L"\"kind\":\"warn\""));
+
+    r = core.handle(L"{\"id\":12,\"method\":\"summary\"}");
+    EXPECT(has(r, L"\"running\":true,\"text\":\"") && has(r, L"rules active"));
+    EXPECT(core.handle(L"{\"id\":13,\"method\":\"disable\",\"params\":{\"on\":true}}") == L"{\"id\":13,\"result\":null}");
+    EXPECT(host.isPaused);
+    EXPECT(has(core.handle(L"{\"id\":14,\"method\":\"summary\"}"), L"\"Paused\""));
+    core.handle(L"{\"id\":15,\"method\":\"disable\",\"params\":{\"on\":false}}");
+    EXPECT(!host.isPaused && host.toggles == 2);
+
+    EXPECT(has(core.handle(L"{\"id\":16,\"method\":\"exit\"}"), L"not available inside Audio Chill"));
+    EXPECT(has(core.handle(L"{\"id\":17,\"method\":\"restartAdmin\"}"), L"not available inside Audio Chill"));
+    EXPECT(core.handle(L"{\"id\":18,\"method\":\"cancelRecord\"}") == L"{\"id\":18,\"result\":null}");
+    EXPECT(core.handle(L"{\"id\":19,\"method\":\"browseProgram\"}") == L"{\"id\":19,\"result\":{\"path\":\"\"}}");
+
+    // record: deferred reply, answered by the captured key, or by cancelRecord
+    events.clear();
+    EXPECT(core.handle(L"{\"id\":20,\"method\":\"record\"}").empty());
+    core.onCaptured(VK_F5, kModCtrl | kModShift);
+    EXPECT(events.size() == 1 && events[0] == L"{\"id\":20,\"result\":{\"keys\":\"ctrl+shift+f5\",\"key\":\"f5\",\"mods\":\"ctrl+shift\"}}");
+    events.clear();
+    core.handle(L"{\"id\":21,\"method\":\"record\"}");
+    core.handle(L"{\"id\":22,\"method\":\"cancelRecord\"}");
+    EXPECT(events.size() == 1 && events[0] == L"{\"id\":21,\"result\":{\"cancelled\":true}}");
+
+    // togglePause answers when the engine confirms
+    events.clear();
+    EXPECT(core.handle(L"{\"id\":23,\"method\":\"togglePause\"}").empty());
+    core.refresh();
+    EXPECT(events.size() == 1 && has(events[0], L"{\"id\":23,\"result\":{\"version\"") && has(events[0], L"\"paused\":true"));
+    core.handle(L"{\"id\":24,\"method\":\"togglePause\"}");
+    core.refresh();
+
+    // a hand edit shows up as a state event, once
+    events.clear();
+    core.refresh();
+    EXPECT(events.empty());
+    {
+        std::string extra = "\r\n[global]\r\nf14 = f15\r\n";
+        HANDLE a = CreateFileW(host.path.c_str(), FILE_APPEND_DATA, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        WriteFile(a, extra.data(), (DWORD)extra.size(), &w, nullptr);
+        CloseHandle(a);
+    }
+    host.reload();
+    core.refresh();
+    EXPECT(events.size() == 1 && has(events[0], L"{\"event\":\"state\",\"data\":{") && has(events[0], L"\"f14\""));
+
+    // importKeys: json text, then a path, then a cancelled picker
+    const wchar_t* bad = L"{\"id\":30,\"method\":\"importKeys\",\"params\":{\"json\":\"hello\"}}";
+    r = core.handle(bad);
+    EXPECT(has(r, L"\"ok\":false") && has(r, L"does not look like") && has(r, L"\"state\":{"));
+    r = core.handle(L"{\"id\":31,\"method\":\"importKeys\",\"params\":{\"json\":" + jsonQuote(single(L"F16", kmKey(L"Escape"))) + L"}}");
+    EXPECT(has(r, L"\"ok\":true") && has(r, L"\"trigger\":\"f16\"") && has(r, L"\"summary\":\"Imported 1 remap"));
+    {
+        std::wstring p2 = dir + L"\\keys.json";
+        std::wstring j = single(L"F17", kmKey(L"Escape"));
+        std::string u(j.begin(), j.end());  // ASCII
+        HANDLE kf = CreateFileW(p2.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        WriteFile(kf, u.data(), (DWORD)u.size(), &w, nullptr);
+        CloseHandle(kf);
+        r = core.handle(L"{\"id\":31,\"method\":\"importKeys\",\"params\":{\"path\":" + jsonQuote(p2) + L"}}");
+        EXPECT(has(r, L"\"ok\":true") && has(r, L"\"trigger\":\"f17\""));
+        DeleteFileW(p2.c_str());
+    }
+    r = core.handle(L"{\"id\":32,\"method\":\"importKeys\",\"params\":{\"path\":" + jsonQuote(dir + L"\\nonexistent.json") + L"}}");
+    EXPECT(has(r, L"could not be read"));
+    r = core.handle(L"{\"id\":33,\"method\":\"importKeys\",\"params\":{\"path\":\"\"}}");
+    EXPECT(has(r, L"\"ok\":false,\"summary\":\"\",\"notes\":[],\"error\":\"\""));
+    EXPECT(core.handle(L"{\"id\":34,\"method\":\"watchKeys\",\"params\":{\"on\":true}}") == L"{\"id\":34,\"result\":null}");
+    EXPECT(host.watches == 1);
+    core.afterReply();
+    EXPECT(!events.empty() && has(events.back(), L"\"event\":\"keys\""));
+    size_t n0 = events.size();
+    core.tick();
+    EXPECT(events.size() == n0);  // unchanged: nothing sent
+    core.handle(L"{\"id\":35,\"method\":\"watchKeys\",\"params\":{\"on\":false}}");
+    EXPECT(host.watches == 0);
+
+    DeleteFileW(host.path.c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -1536,6 +1723,7 @@ int wmain(int argc, wchar_t** argv) {
     testImportProfiles();
     testImportLayers();
     testImportRoundTrip();
+    testAddon();
     wprintf(L"%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
