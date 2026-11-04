@@ -1,6 +1,6 @@
 # Plan: KeyForge × Keyboard Mapper → one Audio Chill add-on
 
-Written 2026-11-04. Status: **Phase 1 done (2026-11-04); Phases 2 and 3 not started.**
+Written 2026-11-04. Status: **Phases 1 and 2 done (2026-11-04); Phase 3 (packaging, migration, release) not started.**
 
 ## Goal
 
@@ -56,6 +56,11 @@ at the end.
 Ship as **KeyForge 1.3** standalone (GitHub release) once tests pass.
 
 ## Phase 2 — Add-on mode (KeyForge repo)
+
+> **Done 2026-11-04** except 2.5 (elevated hook helper, deferred on purpose). `KeyForge.exe --addon` speaks
+> ui/ADDON-PROTOCOL.md; the page has a third transport for Audio Chill's iframe; Audio Chill host 0.10.0
+> (committed, not released) relays add-on events. Verified through the real host: rules list, validate,
+> save, toggle, delete, import by json, pause/summary, live key lighting. 1402 checks pass.
 
 1. **`--addon --data-dir <dir> --addon-dir <dir>`** — same exe, no tray icon, no window, no
    elevation prompt, no single-instance check against a standalone copy. Config lives at

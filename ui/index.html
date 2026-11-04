@@ -1286,7 +1286,10 @@ function capsEl(trigger, large) {
 }
 
 /* ================================================================= bridge */
-const hostView = window.chrome && window.chrome.webview;
+// Audio Chill is itself a WebView2 app, so window.chrome.webview exists inside its iframe too and
+// would be talking to Audio Chill, not to KeyForge. A page in an iframe is never the KeyForge window.
+const inIframe = window.parent !== window;
+const hostView = !inIframe && window.chrome && window.chrome.webview;
 /* Three transports: the WebView2 host (BRIDGE.md), Audio Chill's iframe bridge (ADDON-PROTOCOL.md),
    and the built-in mock. ?frame in a top-level browser tab runs the Chill transport against a
    fake parent window that answers with the mock, so it can be previewed without Audio Chill. */
