@@ -1,6 +1,6 @@
 # Plan: KeyForge × Keyboard Mapper → one Audio Chill add-on
 
-Written 2026-11-04. Status: **Phases 1 and 2 done (2026-11-04); Phase 3 (packaging, migration, release) not started.**
+Written 2026-11-04. Status: **All three phases done and released (2026-11-04): KeyForge 1.3 and Audio Chill 0.10.0 with `keyboard` add-on 2.0.0.** Open: the elevated-hook helper (2.5), sharing code between the window and add-on front ends.
 
 ## Goal
 
