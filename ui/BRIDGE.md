@@ -30,6 +30,7 @@ the network.
 | `setSetting` | `key`, `value` (string) | writes one `[settings]` value, sends `state` |
 | `record` | | the next key press is captured instead of remapped; sends `captured` |
 | `cancelRecord` | | stops capturing |
+| `watchKeys` | `on` | `true`: sends one `keys` message now, then again about every 100 ms while something in it changes. `false`: stops. Off by default, and off again whenever the page loads; the host runs no timer and sends nothing while nobody watches |
 | `browseProgram` | | shows a file picker; sends `browsed` |
 | `setAutostart` | `on` | sets "start with Windows", sends `state` |
 | `installDriver` | | install or remove the game driver (the host asks for confirmation itself) |
@@ -92,6 +93,33 @@ Sent after `ready` and after anything changes, including edits made to the file 
 | `captured` | `keys`, `key`, `mods` | answer to `record`: `keys` is `ctrl+shift+f5`, `key` is `f5`, `mods` is `ctrl+shift` (may be empty) |
 | `browsed` | `path` | answer to `browseProgram`; empty if cancelled |
 | `toast` | `text`, `kind` (`info` or `warn`) | a short notice to show |
+
+### `keys`
+
+Live key state, only while the page has sent `watchKeys` with `on: true`. One message straight
+away, then at most every 100 ms and only when something in it differs from the last one sent.
+It is not sent while the window is minimized.
+
+```json
+{ "type": "keys", "held": ["lctrl", "k"], "layers": ["nav"], "profile": "default",
+  "app": "chrome.exe", "remapped": 123, "seen": 456, "paused": false }
+```
+
+- `held`: the keys physically down, as the hook saw them before any rule acted. Names are the
+  config file's key names (`lctrl`, `k`, `f5`, `capslock`, `vk07` for unnamed keys), which
+  `captured.key` also uses. Modifiers come first, the rest in key-code order. Note that a
+  modifier is always reported by side (`lctrl`, `rshift`), never as plain `ctrl`.
+- `layers`: names of the layers that are on now, in config order (empty when none).
+- `profile`: the active profile's name. `app`: the foreground program's lower-case exe name,
+  empty if unknown.
+- `seen`: key events the keyboard hook has handed to the engine since KeyForge started (presses,
+  releases and auto-repeats). If it does not move while keys are pressed, the hook is not
+  getting keys (an elevated window in front, or a dead hook).
+- `remapped`: how many of those events KeyForge swallowed or replaced. A key held back
+  while KeyForge decides between tap, hold and chord also counts. Both counters are plain
+  numbers that only go up.
+- Keys that KeyForge sends itself, or that other programs inject, are not in `held` or in the counters
+  (unless `process_injected` is on).
 
 ## Action syntax the page builds
 

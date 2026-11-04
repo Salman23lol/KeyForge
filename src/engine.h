@@ -1,4 +1,5 @@
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -7,6 +8,7 @@
 
 #include "config.h"
 #include "executor.h"
+#include "keys.h"
 
 namespace kf {
 
@@ -30,6 +32,19 @@ public:
     bool paused() const { return paused_; }
     void onTaskDone(uint32_t token);
     void releaseAll();
+
+    // Live state for the window. The engine thread is the only writer.
+    // The physically held keys: what the hook saw, whatever the rules did with them.
+    // Readable from any thread.
+    const KeyBits& heldKeys() const { return held_; }
+    // Key events seen, and how many of them were swallowed (a rule took the key over, or the
+    // press is held back until it is known to be a tap, hold or chord). Readable from any thread.
+    uint64_t seen() const { return seen_.load(std::memory_order_acquire); }
+    uint64_t remapped() const { return remapped_.load(std::memory_order_relaxed); }
+    // Names of the layers that are on now, in config order. Engine thread only.
+    std::vector<std::wstring> activeLayers() const;
+    // Goes up whenever a layer switches on or off or the config changes. Engine thread only.
+    uint32_t layerEpoch() const { return layerEpoch_; }
 
 private:
     enum class Disp : uint8_t {
@@ -67,6 +82,7 @@ private:
         uint8_t mods = 0;
     };
 
+    bool handleKey(uint16_t vk, bool down, int64_t now);
     bool onPress(uint16_t vk);
     bool onRepeat(uint16_t vk);
     bool onRelease(uint16_t vk);
@@ -114,6 +130,9 @@ private:
     uint16_t lastTapVk_ = 0;
     int64_t lastTapUp_ = 0;
     uint32_t nextToken_ = 0;
+    KeyBits held_;
+    std::atomic<uint64_t> seen_{0}, remapped_{0};
+    uint32_t layerEpoch_ = 0;
 };
 
 }  // namespace kf
