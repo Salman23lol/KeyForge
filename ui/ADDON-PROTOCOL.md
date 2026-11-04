@@ -27,7 +27,7 @@ host->page message become the *reply's result* instead, with these exact shapes:
 | `record` | – | `{"keys":"ctrl+shift+f5","key":"f5","mods":"ctrl+shift"}` once a key is pressed; `{"cancelled":true}` if `cancelRecord` arrives meanwhile. Takes up to 30 s, so the host allows long calls for this method. |
 | `cancelRecord` | – | null |
 | `browseProgram` | – | `{"path": ""}` (file picker is shown by the add-on process) |
-| `importKeys` | `{"path": "<keys.json>"}` (the *page* cannot show a picker inside a frame, so the add-on is given a path; if `path` is empty the add-on shows its own picker as today) | `{"ok","summary","notes","error"}` and the new state under `state` |
+| `importKeys` | `{"path": "<keys.json>"}` or `{"json": "<the keys.json text>"}` (the page sends `json` from an `<input type=file>` when framed; `json` wins if both are given) (the *page* cannot show a picker inside a frame, so the add-on is given a path; if `path` is empty the add-on shows its own picker as today) | `{"ok","summary","notes","error"}` and the new state under `state` |
 | `watchKeys` | `{"on": bool}` | null; while on, the add-on sends `keys` events (below) |
 | `openConfigFile` `openFolder` | – | null |
 | `summary` | – | `{"running": true, "text": "12 rules active" | "Paused"}` (used by the Add-ons page) |
