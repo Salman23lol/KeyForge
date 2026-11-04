@@ -470,6 +470,7 @@ std::unique_ptr<addon::Core> g_core;
 std::mutex g_outLock;
 HANDLE g_stdout;
 std::wstring g_logPath;
+std::atomic<bool> g_stdinClosed{false};
 
 void logLine(const std::wstring& text) {
     if (g_logPath.empty()) return;
@@ -489,23 +490,46 @@ void logLine(const std::wstring& text) {
     CloseHandle(f);
 }
 
-// The only writer to stdout: one UTF-8 line per call.
+// The only writer to stdout: lines are queued here and a writer thread writes them, so a host
+// that is slow to read can never block the UI thread (and EOF on stdin still ends the process).
+std::mutex g_outQueueLock;
+std::vector<std::string> g_outQueue;
+HANDLE g_outWake;
+
 void writeLine(const std::wstring& line) {
-    if (line.empty()) return;
+    if (line.empty() || g_stdinClosed) return;
     int n = WideCharToMultiByte(CP_UTF8, 0, line.data(), (int)line.size(), nullptr, 0, nullptr, nullptr);
     std::string u(n, 0);
     WideCharToMultiByte(CP_UTF8, 0, line.data(), (int)line.size(), u.data(), n, nullptr, nullptr);
     u += '\n';
-    std::lock_guard<std::mutex> lock(g_outLock);
-    if (!g_stdout || g_stdout == INVALID_HANDLE_VALUE) return;
-    const char* p = u.data();
-    size_t left = u.size();
-    while (left) {
-        DWORD w = 0;
-        if (!WriteFile(g_stdout, p, (DWORD)left, &w, nullptr) || !w) break;
-        p += w, left -= w;
+    {
+        std::lock_guard<std::mutex> lock(g_outQueueLock);
+        g_outQueue.push_back(std::move(u));
     }
-    FlushFileBuffers(g_stdout);
+    SetEvent(g_outWake);
+}
+
+DWORD WINAPI stdoutThread(void*) {
+    for (;;) {
+        WaitForSingleObject(g_outWake, INFINITE);
+        for (;;) {
+            std::string u;
+            {
+                std::lock_guard<std::mutex> lock(g_outQueueLock);
+                if (g_outQueue.empty()) break;
+                u = std::move(g_outQueue.front());
+                g_outQueue.erase(g_outQueue.begin());
+            }
+            if (!g_stdout || g_stdout == INVALID_HANDLE_VALUE) continue;
+            const char* p = u.data();
+            size_t left = u.size();
+            while (left) {
+                DWORD w = 0;
+                if (!WriteFile(g_stdout, p, (DWORD)left, &w, nullptr) || !w) break;
+                p += w, left -= w;
+            }
+        }
+    }
 }
 
 std::wstring pickFileDialog(bool keysJson) {
@@ -564,6 +588,7 @@ DWORD WINAPI stdinThread(void*) {
             PostMessageW(g_hwnd, UM_ADDON_LINE, 0, (LPARAM) new std::string(std::move(line)));
         }
     }
+    g_stdinClosed = true;
     PostMessageW(g_hwnd, UM_ADDON_EOF, 0, 0);
     return 0;
 }
@@ -956,6 +981,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         g_customConf = true;
         g_logPath = g_dataDir + L"\\logs\\addon-keyboard.log";
         g_stdout = GetStdHandle(STD_OUTPUT_HANDLE);
+        g_outWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        CreateThread(nullptr, 0, stdoutThread, nullptr, 0, nullptr);
         logLine(L"add-on starting, data dir " + g_dataDir);
         // A standalone KeyForge owns the keyboard hook: do not fight it.
         SetLastError(0);
