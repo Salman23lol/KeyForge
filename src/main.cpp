@@ -15,7 +15,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "app.h"
 #include "config.h"
@@ -34,7 +36,7 @@ const wchar_t kMutexName[] = L"Local\\KeyForge.SingleInstance";
 const wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 
 // Messages posted to the engine thread.
-enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_QUIT };
+enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_LAYERS, TM_QUIT };
 // Messages posted to the tray window.
 enum : UINT { UM_TRAY = WM_APP + 20, UM_STATE, UM_RELOAD, UM_EXIT, UM_SHOW };
 
@@ -55,6 +57,14 @@ std::atomic<bool> g_quit{false};
 std::atomic<bool> g_processInjected{false};
 std::atomic<HWND> g_captureTarget{nullptr};  // set while the window is recording a key
 std::atomic<unsigned> g_captureSeq{0};       // goes up each time a recording starts or is cancelled
+
+// Live key view (app::live). The hook only writes atomics inside the Engine; the layer names
+// are copied out by the engine thread, outside the hook, when the engine says they changed.
+std::mutex g_layerLock;
+std::vector<std::wstring> g_layerNames;  // guarded by g_layerLock
+uint32_t g_layerNotified = 0;            // engine thread: last layer epoch the hook asked about
+uint32_t g_layerPublished = 0;           // engine thread: last layer epoch copied to g_layerNames
+std::wstring g_fgApp;                    // UI thread: the foreground program
 
 // UI-thread state.
 std::wstring g_exePath, g_confPath;
@@ -129,10 +139,26 @@ LRESULT CALLBACK hookProc(int code, WPARAM wp, LPARAM lp) {
         if (!ours && (!injected || g_processInjected.load(std::memory_order_relaxed)) && k->vkCode < 256) {
             bool down = !(k->flags & LLKHF_UP);
             if (captureKey((uint16_t)k->vkCode, down)) return 1;
-            if (g_engine.onKey((uint16_t)k->vkCode, down, nowUs())) return 1;
+            bool swallow = g_engine.onKey((uint16_t)k->vkCode, down, nowUs());
+            // A layer came on or went off: have the engine thread copy the names out. This is
+            // one integer compare per key, and a thread message only when a layer changed.
+            if (g_engine.layerEpoch() != g_layerNotified) {
+                g_layerNotified = g_engine.layerEpoch();
+                PostThreadMessageW(g_engineTid, TM_LAYERS, 0, 0);
+            }
+            if (swallow) return 1;
         }
     }
     return CallNextHookEx(g_hook, code, wp, lp);
+}
+
+// Copies the active layer names where the UI thread can read them, if they changed.
+void publishLayers() {
+    if (g_engine.layerEpoch() == g_layerPublished) return;
+    g_layerPublished = g_layerNotified = g_engine.layerEpoch();
+    std::vector<std::wstring> names = g_engine.activeLayers();
+    std::lock_guard<std::mutex> lock(g_layerLock);
+    g_layerNames = std::move(names);
 }
 
 void postState() { PostMessageW(g_hwnd, UM_STATE, g_engine.paused(), g_engine.profile()); }
@@ -176,6 +202,9 @@ bool handleEngineMessage(const MSG& msg) {
                 case CmdTaskDone: g_engine.onTaskDone((uint32_t)msg.lParam); break;
             }
             break;
+        case TM_LAYERS:
+            publishLayers();
+            break;
         case TM_QUIT:
             return false;
     }
@@ -205,6 +234,7 @@ DWORD WINAPI engineThread(void*) {
         }
         int64_t now = nowUs();
         if (g_engine.deadline() && now >= g_engine.deadline()) g_engine.onTimer(now);
+        publishLayers();  // config, profile and pause changes, and timed layer holds
     }
     if (g_hook) UnhookWindowsHookEx(g_hook);
     g_engine.releaseAll();
@@ -359,7 +389,8 @@ std::wstring restartArgs() {
 }
 
 void reportForegroundApp() {
-    PostThreadMessageW(g_engineTid, TM_APP, 0, (LPARAM) new std::wstring(app::exeNameOf(GetForegroundWindow())));
+    g_fgApp = app::exeNameOf(GetForegroundWindow());
+    PostThreadMessageW(g_engineTid, TM_APP, 0, (LPARAM) new std::wstring(g_fgApp));
 }
 
 void CALLBACK foregroundChanged(HWINEVENTHOOK, DWORD, HWND, LONG, LONG, DWORD, DWORD) { reportForegroundApp(); }
@@ -493,6 +524,19 @@ std::shared_ptr<const Config> config() { return g_cfg; }
 bool paused() { return g_paused; }
 int profile() { return g_profile; }
 HICON icon() { return g_iconOn; }
+
+Live live() {
+    Live l;
+    l.seen = g_engine.seen();  // first: the held keys read next are at least this recent
+    l.remapped = g_engine.remapped();
+    l.held = g_engine.heldKeys().list();
+    {
+        std::lock_guard<std::mutex> lock(g_layerLock);
+        l.layers = g_layerNames;
+    }
+    l.app = g_fgApp;
+    return l;
+}
 
 bool reload(bool announce) { return loadConfig(announce); }
 void togglePause() { PostThreadMessageW(g_engineTid, TM_PAUSE, 2, 0); }

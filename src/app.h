@@ -19,6 +19,17 @@ bool paused();
 int profile();
 HICON icon();
 
+// A snapshot of what the keyboard hook has seen, for the window's live key view. Cheap to take;
+// UI thread only (the layer names are copied under a lock the hook never touches).
+struct Live {
+    std::vector<uint16_t> held;         // physically held keys (virtual-key codes), modifiers first
+    std::vector<std::wstring> layers;   // names of the active layers
+    std::wstring app;                   // foreground program, lower-case exe name, may be empty
+    uint64_t seen = 0;                  // key events the hook has handed to the engine
+    uint64_t remapped = 0;              // ...of which were swallowed or replaced
+};
+Live live();
+
 bool reload(bool announce);  // re-read keyforge.conf; false if it could not be read
 void togglePause();
 void setProfile(int index);

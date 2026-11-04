@@ -439,6 +439,130 @@ void testPause() {
     EXPECT_OUT(t, L"+x -x");
 }
 
+// Names of the keys held right now, as the window's live view lists them.
+std::wstring heldNames(const Engine& e) {
+    std::wstring s;
+    for (uint16_t vk : e.heldKeys().list()) s += (s.empty() ? L"" : L" ") + keyName(vk);
+    return s;
+}
+
+std::wstring joined(const std::vector<std::wstring>& v) {
+    std::wstring s;
+    for (const std::wstring& x : v) s += (s.empty() ? L"" : L",") + x;
+    return s;
+}
+
+void testKeyNames() {
+    // Every key code has a name that reads back to the same key.
+    for (unsigned vk = 1; vk < 256; ++vk) {
+        std::wstring name = keyName((uint16_t)vk);
+        EXPECT(!name.empty());
+        EXPECT(keyFromName(name) == vk);
+        if (keyFromName(name) != vk) wprintf(L"  vk %02x -> [%ls] -> %02x\n", vk, name.c_str(), keyFromName(name));
+    }
+    EXPECT(keyName(VK_LCONTROL) == L"lctrl");
+    EXPECT(keyName('K') == L"k");
+    EXPECT(keyName(VK_F5) == L"f5");
+    EXPECT(keyName(VK_ESCAPE) == L"esc");
+
+    // The held-key set: set, clear, list order (modifiers first), bounds.
+    KeyBits bits;
+    EXPECT(bits.list().empty());
+    bits.set('K', true);
+    bits.set(VK_LCONTROL, true);
+    bits.set(VK_F24, true);
+    bits.set(255, true);
+    bits.set(300, true);  // out of range: ignored
+    EXPECT(bits.test('K') && bits.test(255) && !bits.test(300) && !bits.test('J'));
+    std::vector<uint16_t> keys = bits.list();
+    EXPECT(keys.size() == 4 && keys[0] == VK_LCONTROL && keys[1] == 'K' && keys[2] == VK_F24 && keys[3] == 255);
+    bits.set('K', false);
+    bits.set('K', false);
+    EXPECT(!bits.test('K') && bits.list().size() == 3);
+    for (unsigned vk = 0; vk < 256; ++vk) bits.set((uint16_t)vk, true);
+    EXPECT(bits.list().size() == 255);  // 0 is not a key
+}
+
+void testLiveState() {
+    {
+        Rig t(L"a = b\nf1 = none");
+        EXPECT(t.engine.seen() == 0 && t.engine.remapped() == 0 && heldNames(t.engine).empty());
+        t.down(L"c");  // passed through: seen, held, not remapped
+        EXPECT(t.engine.seen() == 1 && t.engine.remapped() == 0);
+        EXPECT(heldNames(t.engine) == L"c");
+        t.down(L"a");  // remapped
+        EXPECT(t.engine.seen() == 2 && t.engine.remapped() == 1);
+        EXPECT(heldNames(t.engine) == L"a c");  // the real keys, not what was sent
+        t.down(L"lctrl");
+        EXPECT(heldNames(t.engine) == L"lctrl a c");  // modifiers first
+        t.down(L"a");  // auto-repeat counts as an event too
+        EXPECT(t.engine.seen() == 4 && t.engine.remapped() == 2);
+        t.up(L"a");
+        EXPECT(t.engine.seen() == 5 && t.engine.remapped() == 3);
+        EXPECT(heldNames(t.engine) == L"lctrl c");
+        t.up(L"c");
+        t.up(L"lctrl");
+        EXPECT(heldNames(t.engine).empty());
+        EXPECT(t.engine.seen() == 7 && t.engine.remapped() == 3);
+        t.tap(L"f1");  // blocked key: both events swallowed
+        EXPECT(t.engine.seen() == 9 && t.engine.remapped() == 5);
+        EXPECT(t.engine.heldKeys().list().empty());
+        t.up(L"x");  // a release of a key never seen going down is still an event
+        EXPECT(t.engine.seen() == 10 && t.engine.remapped() == 5);
+        EXPECT(t.engine.heldKeys().list().empty());
+    }
+    {
+        // Held-back keys (tap/hold) count as swallowed, then the key is replayed by the engine.
+        Rig t(L"tap:capslock = esc\nhold:capslock = layer:nav\n[layer:nav]\ni = up");
+        EXPECT(t.engine.activeLayers().empty());
+        uint32_t epoch0 = t.engine.layerEpoch();
+        EXPECT(t.down(L"capslock"));
+        EXPECT(heldNames(t.engine) == L"capslock");
+        EXPECT(t.engine.remapped() == 1 && t.engine.seen() == 1);
+        t.wait(250);  // hold decided: layer on
+        EXPECT(joined(t.engine.activeLayers()) == L"nav");
+        EXPECT(t.engine.layerEpoch() != epoch0);
+        uint32_t epoch1 = t.engine.layerEpoch();
+        EXPECT(t.engine.layerEpoch() == epoch1);  // stable while nothing changes
+        EXPECT(t.down(L"i"));
+        t.up(L"i");
+        EXPECT(heldNames(t.engine) == L"capslock");
+        EXPECT(t.engine.layerEpoch() == epoch1);  // using the layer does not change it
+        t.up(L"capslock");
+        EXPECT(t.engine.activeLayers().empty());
+        EXPECT(t.engine.layerEpoch() != epoch1);
+        EXPECT(heldNames(t.engine).empty());
+    }
+    {
+        // Two layers, in config order; toggled layers; pause and config reload clear them.
+        Rig t(L"f1 = toggle: layer:one\nf2 = layer:two\nf3 = layer:one\n[layer:one]\na = x\n[layer:two]\nb = y");
+        t.tap(L"f1");
+        EXPECT(joined(t.engine.activeLayers()) == L"one");
+        t.down(L"f2");
+        EXPECT(joined(t.engine.activeLayers()) == L"one,two");
+        t.up(L"f2");
+        EXPECT(joined(t.engine.activeLayers()) == L"one");
+        t.tap(L"f1");  // toggled off again
+        EXPECT(t.engine.activeLayers().empty());
+        t.tap(L"f1");
+        t.down(L"f2");
+        EXPECT(t.engine.activeLayers().size() == 2);
+        uint32_t epoch = t.engine.layerEpoch();
+        t.engine.setPaused(true);  // releases everything
+        EXPECT(t.engine.activeLayers().empty());
+        EXPECT(t.engine.layerEpoch() != epoch);
+        t.engine.setPaused(false);
+        t.up(L"f2");  // the real key is still down from before the pause
+        t.tap(L"f3");  // pulse of a held layer: on and straight off
+        EXPECT(t.engine.activeLayers().empty());
+
+        t.down(L"f2");
+        EXPECT(t.engine.activeLayers().size() == 1);
+        t.engine.setConfig(parseConfig(L"a = b"));  // layers are gone with the old config
+        EXPECT(t.engine.activeLayers().empty());
+    }
+}
+
 void testConfigErrors() {
     auto cfg = parseConfig(L"a = b\nfoo = bar\nf1 = wait:abc\n[nonsense]\nc = d\n[global]\nf2 = toggle: a b\nlbutton = a");
     EXPECT(cfg->rules.size() == 1);
@@ -848,6 +972,8 @@ int wmain(int argc, wchar_t** argv) {
     testTurboAndToggle();
     testScopes();
     testPause();
+    testKeyNames();
+    testLiveState();
     testConfigErrors();
     testConfDoc();
     testConfDocWindow();

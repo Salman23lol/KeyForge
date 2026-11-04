@@ -129,6 +129,21 @@ uint8_t modClassFromName(const std::wstring& n) {
     return 0;
 }
 
+std::vector<uint16_t> KeyBits::list() const {
+    uint64_t snap[4];
+    for (int i = 0; i < 4; ++i) snap[i] = w_[i].load(std::memory_order_relaxed);
+    auto has = [&](unsigned vk) { return (snap[vk >> 6] >> (vk & 63) & 1) != 0; };
+    std::vector<uint16_t> keys;
+    for (uint16_t vk : kModVks)
+        if (has(vk)) keys.push_back(vk);
+    for (unsigned vk = 1; vk < 256; ++vk) {
+        bool isMod = false;
+        for (uint16_t m : kModVks) isMod |= m == vk;
+        if (has(vk) && !isMod) keys.push_back((uint16_t)vk);
+    }
+    return keys;
+}
+
 bool isMouseVk(uint16_t vk) {
     return vk == VK_LBUTTON || vk == VK_RBUTTON || vk == VK_MBUTTON || vk == VK_XBUTTON1 ||
            vk == VK_XBUTTON2;

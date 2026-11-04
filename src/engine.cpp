@@ -12,6 +12,7 @@ void Engine::setConfig(std::shared_ptr<const Config> cfg) {
     releaseAll();
     cfg_ = std::move(cfg);
     layerRef_.assign(cfg_->layers.size(), 0);
+    ++layerEpoch_;
 
     profile_ = cfg_->startProfile;
     for (size_t i = 0; i < cfg_->profiles.size(); ++i)
@@ -53,6 +54,7 @@ void Engine::releaseAll() {
     deadline_ = 0;
     lastTapVk_ = 0;
     pendingRestore_.clear();
+    if (std::any_of(layerRef_.begin(), layerRef_.end(), [](int n) { return n != 0; })) ++layerEpoch_;
     std::fill(layerRef_.begin(), layerRef_.end(), 0);
     std::fill(std::begin(synth_), std::end(synth_), 0);
 }
@@ -117,8 +119,28 @@ bool Engine::chordPrefix(const std::vector<uint16_t>& keys) const {
     return false;
 }
 
+std::vector<std::wstring> Engine::activeLayers() const {
+    std::vector<std::wstring> names;
+    if (cfg_)
+        for (size_t i = 0; i < layerRef_.size() && i < cfg_->layers.size(); ++i)
+            if (layerRef_[i] > 0) names.push_back(cfg_->layers[i]);
+    return names;
+}
+
+// Every key event the hook hands over passes through here, so the bookkeeping for the live
+// view (one atomic bit, two atomic counters, all relaxed) sits at the top: no locks, no
+// allocation.
 bool Engine::onKey(uint16_t vk, bool down, int64_t now) {
-    if (!cfg_ || vk == 0 || vk > 255) return false;
+    if (vk == 0 || vk > 255) return false;
+    held_.set(vk, down);
+    bool swallow = handleKey(vk, down, now);
+    if (swallow) remapped_.fetch_add(1, std::memory_order_relaxed);
+    seen_.fetch_add(1, std::memory_order_release);  // last, so a reader of seen sees the rest
+    return swallow;
+}
+
+bool Engine::handleKey(uint16_t vk, bool down, int64_t now) {
+    if (!cfg_) return false;
     now_ = now;
     KeySlot& k = keys_[vk];
     if (down) {
@@ -388,6 +410,7 @@ Engine::ActiveAction Engine::startAction(const Rule& r) {
             break;
         case Action::Layer:
             ++layerRef_[a.layer];
+            ++layerEpoch_;
             break;
         case Action::Hold: {
             uint8_t outMods = 0;
@@ -432,6 +455,7 @@ void Engine::stopAction(ActiveAction& s) {
             break;
         case Action::Layer:
             if (layerRef_[a.layer] > 0) --layerRef_[a.layer];
+            ++layerEpoch_;
             break;
         case Action::Hold: {
             Batch b(out_);

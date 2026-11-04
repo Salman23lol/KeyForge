@@ -52,7 +52,8 @@ const char kPlaceholder[] =
     "chrome.webview.postMessage(JSON.stringify({cmd:'ready'}))</script>";
 
 enum : UINT { UM_MESSAGE = WM_APP + 70, UM_FAILED };
-enum : UINT_PTR { kStartTimer = 1 };
+enum : UINT_PTR { kStartTimer = 1, kWatchTimer };
+const UINT kWatchMs = 100;  // the live key view is sent at most this often
 
 HWND g_wnd;
 int g_generation = 0;  // goes up whenever the window goes away; late callbacks compare it
@@ -70,6 +71,8 @@ WINDOWPLACEMENT g_spot{sizeof(g_spot)};
 ConfDoc g_doc;
 std::vector<DocRule> g_rules;  // as last sent to the page; a rule's id is its line
 std::wstring g_lastState;
+bool g_watching = false;       // the page asked for `keys` messages (watchKeys); the timer runs only then
+std::wstring g_lastKeys;       // the last `keys` message sent
 bool g_stateOwed = false;      // a command promised a `state` that an engine reply will trigger
 bool g_quiet = false;          // inside a command, which sends its own `state` at the end
 
@@ -139,6 +142,50 @@ void sendState(bool force) {
     g_stateOwed = false;
     g_lastState = w.text();
     post(w);
+}
+
+// The live key view: a `keys` message, sent only when something in it differs from the last one.
+// `force` sends it regardless (watching was just switched on).
+void sendKeys(bool force) {
+    if (!g_view || !g_pageReady) return;
+    if (!force && IsIconic(g_wnd)) return;  // nobody can see it; the next tick catches up
+    app::Live s = app::live();
+    auto cfg = app::config();
+    int profile = app::profile();
+
+    JsonWriter w;
+    w.beginObject().str(L"type", L"keys");
+    w.beginArray(L"held");
+    for (uint16_t vk : s.held) w.str(nullptr, keyName(vk));
+    w.endArray();
+    list(w, L"layers", s.layers);
+    w.str(L"profile", cfg && profile >= 0 && profile < (int)cfg->profiles.size() ? cfg->profiles[profile] : L"default");
+    w.str(L"app", s.app);
+    // 64-bit counters go out as JSON numbers (exact up to 2^53).
+    JsonValue n;
+    n.type = JsonValue::Number;
+    n.number = (double)s.remapped;
+    w.value(L"remapped", n);
+    n.number = (double)s.seen;
+    w.value(L"seen", n);
+    w.flag(L"paused", app::paused()).endObject();
+
+    if (!force && w.text() == g_lastKeys) return;
+    g_lastKeys = w.text();
+    post(w);
+}
+
+// watchKeys: starts or stops the timer that feeds sendKeys. Nothing runs while nobody watches.
+void watchKeys(bool on) {
+    g_watching = on;
+    if (on) {
+        g_lastKeys.clear();
+        SetTimer(g_wnd, kWatchTimer, kWatchMs, nullptr);
+        sendKeys(true);
+    } else {
+        KillTimer(g_wnd, kWatchTimer);
+        g_lastKeys.clear();
+    }
 }
 
 // ---------------------------------------------------------------- page to host
@@ -285,6 +332,9 @@ void onMessage(const std::wstring& json) {
     } else if (cmd == L"cancelRecord") {
         state = false;
         app::capture(nullptr);
+    } else if (cmd == L"watchKeys") {
+        state = false;
+        watchKeys(m.flag(L"on"));
     } else if (cmd == L"browseProgram") {
         state = false;
         browseProgram();
@@ -370,8 +420,9 @@ void destroy() {
     g_view.Reset();
     g_ctl.Reset();
     g_env.Reset();
-    g_loaded = g_pageReady = g_wantShow = g_stateOwed = false;
+    g_loaded = g_pageReady = g_wantShow = g_stateOwed = g_watching = false;
     g_lastState.clear();
+    g_lastKeys.clear();
     g_rules.clear();
     HWND wnd = g_wnd;
     g_wnd = nullptr;
@@ -491,6 +542,8 @@ void onController(ICoreWebView2Controller* controller) {
                     openExternal(uri);
                 } else {
                     g_pageReady = false;  // a reload: the new page says "ready" again
+                    if (g_wnd) KillTimer(g_wnd, kWatchTimer);  // and asks to watch again
+                    g_watching = false;
                 }
                 CoTaskMemFree(uri);
                 return S_OK;
@@ -571,6 +624,11 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (hwnd == g_wnd && lp && !wcscmp((const wchar_t*)lp, L"ImmersiveColorSet")) applyTheme();
             break;
         case WM_TIMER:
+            if (wp == kWatchTimer) {
+                if (hwnd == g_wnd && g_watching) sendKeys(false);
+                else KillTimer(hwnd, kWatchTimer);
+                return 0;
+            }
             // The browser has had long enough. With a page it is shown as it is; with no
             // browser at all the classic window takes over.
             if (wp == kStartTimer && hwnd == g_wnd) {
