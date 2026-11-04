@@ -262,4 +262,63 @@ JsonWriter& JsonWriter::value(const wchar_t* key, const JsonValue& v) {
     return *this;
 }
 
+namespace {
+
+bool readNode(Reader& r, JsonNode& n, int depth) {
+    r.space();
+    if (r.i >= r.s.size() || depth > 64) return false;
+    n = JsonNode{};
+    wchar_t c = r.s[r.i];
+    if (c == L'"') {
+        n.type = JsonNode::String;
+        return r.string(n.text);
+    }
+    if (c == L'{' || c == L'[') {
+        bool object = c == L'{';
+        wchar_t close = object ? L'}' : L']';
+        n.type = object ? JsonNode::Object : JsonNode::Array;
+        ++r.i;
+        if (r.take(close)) return true;
+        for (;;) {
+            std::wstring key;
+            if (object && (!r.string(key) || !r.take(L':'))) return false;
+            JsonNode inner;
+            if (!readNode(r, inner, depth + 1)) return false;
+            if (object) n.keys.push_back(std::move(key));
+            n.items.push_back(std::move(inner));
+            if (r.take(close)) return true;
+            if (!r.take(L',')) return false;
+        }
+    }
+    if (r.word(L"true")) return n.type = JsonNode::Bool, n.flag = true, true;
+    if (r.word(L"false")) return n.type = JsonNode::Bool, true;
+    if (r.word(L"null")) return true;
+    wchar_t* end = nullptr;
+    double d = wcstod(r.s.c_str() + r.i, &end);
+    if (end == r.s.c_str() + r.i || !std::isfinite(d)) return false;
+    r.i = (size_t)(end - r.s.c_str());
+    n.type = JsonNode::Number;
+    n.number = d;
+    return true;
+}
+
+}  // namespace
+
+const JsonNode* JsonNode::get(const wchar_t* key) const {
+    if (type != Object) return nullptr;
+    for (size_t i = keys.size(); i-- > 0;)
+        if (keys[i] == key) return &items[i];
+    return nullptr;
+}
+
+bool parseJsonTree(const std::wstring& json, JsonNode& out) {
+    Reader r{json};
+    JsonNode n;
+    if (!readNode(r, n, 0)) return out = JsonNode{}, false;
+    r.space();
+    if (r.i != json.size()) return out = JsonNode{}, false;
+    out = std::move(n);
+    return true;
+}
+
 }  // namespace kf

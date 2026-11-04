@@ -16,6 +16,7 @@
 #include "default_config.h"
 #include "engine.h"
 #include "executor.h"
+#include "importkeys.h"
 #include "json.h"
 #include "keys.h"
 
@@ -950,6 +951,555 @@ int gameProbe(const wchar_t* exe, const wchar_t* conf) {
     return g_rawPresses == want && polled[0] == want && polled[1] == want ? 0 : 1;
 }
 
+
+// ---- keys.json importer (Keyboard Mapper -> keyforge.conf)
+
+// Builds the JSON of one remap / action in Keyboard Mapper's format.
+std::wstring kmKey(const wchar_t* key, const wchar_t* mods = L"") {
+    std::wstring m = mods;
+    auto has = [&](wchar_t c) { return m.find(c) != std::wstring::npos ? L"true" : L"false"; };
+    return std::wstring(L"{\"kind\":\"key\",\"key\":\"") + key + L"\",\"ctrl\":" + has(L'c') + L",\"shift\":" + has(L's') +
+           L",\"alt\":" + has(L'a') + L",\"win\":" + has(L'w') + L"}";
+}
+std::wstring kmRemap(const wchar_t* from, const std::wstring& to, const wchar_t* onDouble = nullptr, bool enabled = true) {
+    return std::wstring(L"{\"from\":\"") + from + L"\",\"to\":" + to + L",\"on_double\":" + (onDouble ? onDouble : L"null") +
+           L",\"enabled\":" + (enabled ? L"true" : L"false") + L"}";
+}
+std::wstring kmProfile(const wchar_t* name, const wchar_t* apps, const std::wstring& remaps, const std::wstring& layers = L"",
+                       bool enabled = true) {
+    return std::wstring(L"{\"name\":\"") + name + L"\",\"apps\":[" + apps + L"],\"enabled\":" + (enabled ? L"true" : L"false") +
+           L",\"remaps\":[" + remaps + L"],\"layers\":[" + layers + L"]}";
+}
+std::wstring kmFile(const std::wstring& profiles, bool enabled = true, int doubleMs = 250) {
+    return std::wstring(L"{\"enabled\":") + (enabled ? L"true" : L"false") + L",\"double_tap_ms\":" + std::to_wstring(doubleMs) +
+           L",\"profiles\":[" + profiles + L"]}";
+}
+// Everything the importer returns for one document.
+struct Imported {
+    bool ok = false;
+    std::wstring conf;
+    std::vector<std::wstring> notes;
+    std::vector<std::wstring> lines;  // trimmed, non-empty lines of conf
+    std::shared_ptr<Config> cfg;
+    bool has(const std::wstring& line) const { return std::find(lines.begin(), lines.end(), line) != lines.end(); }
+    bool noteHas(const std::wstring& part) const {
+        for (const std::wstring& n : notes)
+            if (n.find(part) != std::wstring::npos) return true;
+        return false;
+    }
+    size_t indexOf(const std::wstring& line) const {
+        return std::find(lines.begin(), lines.end(), line) - lines.begin();
+    }
+};
+Imported doImport(const std::wstring& json) {
+    Imported r;
+    r.ok = importKeysJson(json, r.conf, r.notes);
+    size_t start = 0;
+    while (start <= r.conf.size()) {
+        size_t end = r.conf.find(L'\n', start);
+        std::wstring ln = textTrim(r.conf.substr(start, end == std::wstring::npos ? end : end - start));
+        if (!ln.empty()) r.lines.push_back(ln);
+        if (end == std::wstring::npos) break;
+        start = end + 1;
+    }
+    r.cfg = parseConfig(r.conf);
+    return r;
+}
+std::wstring single(const wchar_t* from, const std::wstring& to) {
+    return kmFile(kmProfile(L"Default", L"", kmRemap(from, to)));
+}
+
+void testImportBasics() {
+    // A plain remap goes to [global], with the last note a summary.
+    Imported r = doImport(single(L"CapsLock", kmKey(L"Escape")));
+    EXPECT(r.ok);
+    EXPECT(r.has(L"[global]") && r.has(L"capslock = esc"));
+    EXPECT(r.cfg->errors.empty());
+    EXPECT(r.cfg->rules.size() == 1);
+    EXPECT(!r.notes.empty() && r.notes.back() == L"Imported 1 remap, 0 layers; 0 skipped");
+
+    // Modifiers, in a fixed order.
+    r = doImport(single(L"F13", kmKey(L"T", L"cs")));
+    EXPECT(r.has(L"f13 = ctrl+shift+t"));
+    r = doImport(single(L"F13", kmKey(L"Delete", L"csaw")));
+    EXPECT(r.has(L"f13 = ctrl+shift+alt+win+delete") && r.cfg->errors.empty());
+    r = doImport(single(L"F13", kmKey(L"Left", L"a")));
+    EXPECT(r.has(L"f13 = alt+left"));
+    r = doImport(single(L"F13", kmKey(L"Left", L"w")));
+    EXPECT(r.has(L"f13 = win+left"));
+
+    // Block -> none, and the engine really swallows the key.
+    r = doImport(single(L"Insert", L"{\"kind\":\"block\"}"));
+    EXPECT(r.has(L"insert = none") && r.cfg->errors.empty());
+    {
+        Rig rig(r.conf.c_str());
+        EXPECT(rig.cfg->rules.size() == 1 && rig.cfg->rules[0].act.kind == Action::Block);
+    }
+
+    // Double tap: an extra double: line, same state as the remap.
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"CapsLock", kmKey(L"Escape"), kmKey(L"Tab", L"c").c_str()))));
+    EXPECT(r.has(L"capslock = esc") && r.has(L"double:capslock = ctrl+tab"));
+    EXPECT(r.cfg->rules.size() == 2 && r.cfg->errors.empty());
+    EXPECT(r.notes.back() == L"Imported 1 remap, 0 layers; 0 skipped");
+
+    // double_tap_ms -> [settings] double_ms.
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B"))), true, 400));
+    EXPECT(r.has(L"[settings]") && r.has(L"double_ms = 400") && r.cfg->doubleMs == 400);
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B"))), true, 0));
+    EXPECT(!r.has(L"double_ms = 0") && r.cfg->doubleMs == 250 && r.noteHas(L"double_tap_ms"));
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B"))), true, 99999));
+    EXPECT(r.has(L"double_ms = 2000") && r.cfg->errors.empty() && r.noteHas(L"2000"));
+
+    // The top-level enabled flag only produces a note.
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B"))), false));
+    EXPECT(r.has(L"a = b") && r.noteHas(L"switched off") && r.notes.back() == L"Imported 1 remap, 0 layers; 0 skipped");
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B"))), true));
+    EXPECT(!r.noteHas(L"switched off") && r.notes.size() == 1);
+
+    // Missing optional fields use their defaults (serde defaults).
+    r = doImport(L"{\"profiles\":[{\"name\":\"Default\",\"remaps\":[{\"from\":\"A\",\"to\":{\"kind\":\"key\",\"key\":\"B\"}}]}]}");
+    EXPECT(r.ok && r.has(L"a = b") && r.cfg->errors.empty());
+    // An empty document is fine too.
+    r = doImport(L"{\"profiles\":[]}");
+    EXPECT(r.ok && r.cfg->rules.empty() && r.notes.back() == L"Imported 0 remaps, 0 layers; 0 skipped");
+
+    // Not Keyboard Mapper's file at all.
+    for (const wchar_t* bad : {L"", L"nonsense", L"[1,2]", L"{\"a\":1}", L"{\"profiles\":5}", L"{\"profiles\":["}) {
+        r = doImport(bad);
+        check(!r.ok && r.conf.empty() && !r.notes.empty(), __FILE__, __LINE__, std::wstring(L"refused: ") + bad);
+    }
+
+    // Unicode whitespace around names and the BOM-less UTF-16 text pass through the reader.
+    r = doImport(L"  \n{ \"profiles\" : [ { \"name\" : \"Default\" , \"remaps\" : [ { \"from\" : \"A\" , \"to\" : { \"kind\" : \"key\" , \"key\" : \"B\" } } ] } ] }\n");
+    EXPECT(r.ok && r.has(L"a = b"));
+}
+
+void testImportKeyNames() {
+    struct Case {
+        const wchar_t* km;
+        const wchar_t* kf;
+    };
+    // Every key family of Keyboard Mapper's list, as trigger and as key action.
+    const Case cases[] = {
+        // letters and digits
+        {L"A", L"a"}, {L"Z", L"z"}, {L"q", L"q"}, {L"0", L"0"}, {L"9", L"9"},
+        // function keys
+        {L"F1", L"f1"}, {L"F12", L"f12"}, {L"F13", L"f13"}, {L"F24", L"f24"},
+        // punctuation
+        {L"Backtick", L"backtick"}, {L"Minus", L"minus"}, {L"Equals", L"equals"}, {L"LeftBracket", L"lbracket"},
+        {L"RightBracket", L"rbracket"}, {L"Backslash", L"backslash"}, {L"Semicolon", L"semicolon"},
+        {L"Quote", L"quote"}, {L"Comma", L"comma"}, {L"Period", L"period"}, {L"Slash", L"slash"},
+        // control keys
+        {L"Escape", L"esc"}, {L"Tab", L"tab"}, {L"CapsLock", L"capslock"}, {L"Enter", L"enter"}, {L"Space", L"space"},
+        {L"Backspace", L"backspace"},
+        // modifiers
+        {L"LeftShift", L"lshift"}, {L"RightShift", L"rshift"}, {L"LeftCtrl", L"lctrl"}, {L"RightCtrl", L"rctrl"},
+        {L"LeftAlt", L"lalt"}, {L"RightAlt", L"ralt"}, {L"LeftWin", L"lwin"}, {L"RightWin", L"rwin"}, {L"Menu", L"apps"},
+        // navigation
+        {L"Insert", L"insert"}, {L"Delete", L"delete"}, {L"Home", L"home"}, {L"End", L"end"}, {L"PageUp", L"pgup"},
+        {L"PageDown", L"pgdn"}, {L"Up", L"up"}, {L"Down", L"down"}, {L"Left", L"left"}, {L"Right", L"right"},
+        // numpad
+        {L"Numpad0", L"numpad0"}, {L"Numpad5", L"numpad5"}, {L"Numpad9", L"numpad9"}, {L"NumpadMultiply", L"numpadmul"},
+        {L"NumpadAdd", L"numpadadd"}, {L"NumpadSubtract", L"numpadsub"}, {L"NumpadDecimal", L"numpaddot"},
+        {L"NumpadDivide", L"numpaddiv"}, {L"NumLock", L"numlock"},
+        // misc
+        {L"PrintScreen", L"printscreen"}, {L"ScrollLock", L"scrolllock"}, {L"Pause", L"pausebreak"},
+        // media and browser
+        {L"VolumeMute", L"mute"}, {L"VolumeDown", L"volumedown"}, {L"VolumeUp", L"volumeup"}, {L"MediaNext", L"nexttrack"},
+        {L"MediaPrev", L"prevtrack"}, {L"MediaStop", L"stopmedia"}, {L"MediaPlayPause", L"playpause"},
+        {L"BrowserBack", L"browserback"}, {L"BrowserForward", L"browserforward"},
+        // keys KeyForge has no name for go through vkNN
+        {L"BrowserRefresh", L"vka8"}, {L"BrowserHome", L"vkac"}, {L"LaunchMail", L"vkb4"}, {L"LaunchCalculator", L"vkb7"},
+        {L"VK_5D", L"vk5d"}, {L"VK_E5", L"vke5"}, {L"vk_ff", L"vkff"}, {L"VK_0A", L"vk0a"},
+    };
+    for (const Case& c : cases) {
+        // As a trigger
+        Imported r = doImport(single(c.km, kmKey(L"B")));
+        std::wstring want = std::wstring(c.kf) + L" = b";
+        check(r.ok && r.has(want), __FILE__, __LINE__, std::wstring(L"trigger ") + c.km + L" -> " + want);
+        check(r.cfg->errors.empty() && r.cfg->rules.size() == 1, __FILE__, __LINE__, std::wstring(L"parses: ") + c.km);
+        // As the sent key
+        r = doImport(single(L"A", kmKey(c.km)));
+        want = std::wstring(L"a = ") + c.kf;
+        check(r.ok && r.has(want), __FILE__, __LINE__, std::wstring(L"action ") + c.km + L" -> " + want);
+        check(r.cfg->errors.empty() && r.cfg->rules.size() == 1, __FILE__, __LINE__, std::wstring(L"parses: ") + c.km);
+        check(r.notes.back() == L"Imported 1 remap, 0 layers; 0 skipped", __FILE__, __LINE__, std::wstring(L"nothing skipped: ") + c.km);
+    }
+
+    // The key names resolve to the right virtual keys, not just to something that parses.
+    Imported r = doImport(single(L"PageUp", kmKey(L"Menu")));
+    EXPECT(r.cfg->rules.size() == 1 && r.cfg->rules[0].trig.vk == VK_PRIOR);
+    EXPECT(r.cfg->rules[0].act.holdKeys.size() == 1 && r.cfg->rules[0].act.holdKeys[0] == VK_APPS);
+    r = doImport(single(L"VK_5D", kmKey(L"LaunchCalculator")));
+    EXPECT(r.cfg->rules[0].trig.vk == 0x5D && r.cfg->rules[0].act.holdKeys[0] == 0xB7);
+    r = doImport(single(L"Numpad7", kmKey(L"NumpadDecimal")));
+    EXPECT(r.cfg->rules[0].trig.vk == VK_NUMPAD7 && r.cfg->rules[0].act.holdKeys[0] == VK_DECIMAL);
+
+    // Case does not matter, as in Keyboard Mapper.
+    r = doImport(single(L"capslock", kmKey(L"ESCAPE")));
+    EXPECT(r.has(L"capslock = esc"));
+    r = doImport(single(L"pageup", kmKey(L"f5")));
+    EXPECT(r.has(L"pgup = f5"));
+
+    // Keys that cannot be carried over are skipped with a note, and the rest still come through.
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"NoSuchKey", kmKey(L"B")) + L"," + kmRemap(L"A", kmKey(L"Nope")) + L"," +
+                                                       kmRemap(L"VK_1234", kmKey(L"B")) + L"," + kmRemap(L"C", kmKey(L"D")))));
+    EXPECT(r.ok && r.has(L"c = d") && r.cfg->rules.size() == 1 && r.cfg->errors.empty());
+    EXPECT(r.noteHas(L"NoSuchKey") && r.noteHas(L"Nope") && r.noteHas(L"VK_1234"));
+    EXPECT(r.notes.back() == L"Imported 1 remap, 0 layers; 3 skipped");
+    EXPECT(!r.has(L"[global]") || r.has(L"c = d"));
+
+    // A remap without a source key or without an action.
+    r = doImport(L"{\"profiles\":[{\"name\":\"Default\",\"remaps\":[{\"to\":{\"kind\":\"block\"}},{\"from\":\"A\"},{\"from\":\"B\",\"to\":{\"kind\":\"mystery\"}}]}]}");
+    EXPECT(r.ok && r.cfg->rules.empty() && r.notes.back() == L"Imported 0 remaps, 0 layers; 3 skipped");
+}
+
+void testImportText() {
+    // Text is quoted the way the config file reads it back.
+    Imported r = doImport(single(L"F13", L"{\"kind\":\"text\",\"text\":\"hello world\"}"));
+    EXPECT(r.has(L"f13 = \"hello world\"") && r.cfg->errors.empty());
+    EXPECT(r.cfg->rules.size() == 1 && r.cfg->rules[0].act.steps && r.cfg->rules[0].act.steps->size() == 1 &&
+           (*r.cfg->rules[0].act.steps)[0].type == Step::Text && (*r.cfg->rules[0].act.steps)[0].text == L"hello world");
+
+    // Quotes, backslashes, newlines, tabs and '#' / '=' inside the text survive a round trip.
+    struct Case {
+        const wchar_t* json;  // the text, as a JSON string body
+        const wchar_t* want;  // what the engine should type
+    };
+    const Case cases[] = {
+        {L"say \\\"hi\\\"", L"say \"hi\""},
+        {L"C:\\\\dir\\\\file", L"C:\\dir\\file"},
+        {L"line1\\nline2", L"line1\nline2"},
+        {L"a\\tb", L"a\tb"},
+        {L"crlf\\r\\nend", L"crlf\nend"},
+        {L"# not a comment = 1", L"# not a comment = 1"},
+        {L"[global]", L"[global]"},
+        {L"trailing backslash\\\\", L"trailing backslash\\"},
+        {L"\\\\n is not a newline", L"\\n is not a newline"},
+        {L"\\\"\\\\\\\"", L"\"\\\""},
+        {L"caf\\u00e9 \\ud83d\\ude00", L"caf\x00e9 \xd83d\xde00"},
+        {L"  spaces  kept  ", L"  spaces  kept  "},
+    };
+    for (const Case& c : cases) {
+        std::wstring doc = single(L"F13", std::wstring(L"{\"kind\":\"text\",\"text\":\"") + c.json + L"\"}");
+        r = doImport(doc);
+        std::wstring got;
+        if (r.cfg->rules.size() == 1 && r.cfg->rules[0].act.steps && r.cfg->rules[0].act.steps->size() == 1)
+            got = (*r.cfg->rules[0].act.steps)[0].text;
+        check(r.ok && r.cfg->errors.empty() && r.cfg->rules.size() == 1 && got == c.want, __FILE__, __LINE__,
+              std::wstring(L"text round trip of ") + c.json + L" gave [" + got + L"] from [" + r.conf + L"]");
+    }
+    // One physical line per rule, whatever the text holds.
+    r = doImport(single(L"F13", L"{\"kind\":\"text\",\"text\":\"a\\nb\\nc\"}"));
+    EXPECT(r.has(L"f13 = \"a\\nb\\nc\""));
+
+    // The window can edit what the importer wrote (it reads the same lines).
+    ConfDoc doc;
+    doc.parse(r.conf);
+    std::vector<DocRule> rules = doc.rules();
+    EXPECT(rules.size() == 1 && rules[0].enabled && rules[0].trigger == L"f13" && rules[0].action == L"\"a\\nb\\nc\"" &&
+           rules[0].section == L"global");
+
+    // Control characters that cannot be typed are left out with a note.
+    r = doImport(single(L"F13", L"{\"kind\":\"text\",\"text\":\"a\\u0001b\"}"));
+    EXPECT(r.has(L"f13 = \"ab\"") && r.noteHas(L"control characters"));
+
+    // Empty text is still a valid rule.
+    r = doImport(single(L"F13", L"{\"kind\":\"text\",\"text\":\"\"}"));
+    EXPECT(r.cfg->errors.empty());
+
+    // A text action as the double-tap action.
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"F13", kmKey(L"A"), L"{\"kind\":\"text\",\"text\":\"x = \\\"1\\\" # y\"}"))));
+    EXPECT(r.has(L"double:f13 = \"x = \\\"1\\\" # y\"") && r.cfg->errors.empty() && r.cfg->rules.size() == 2);
+}
+
+void testImportDisabled() {
+    // Disabled remaps are commented out with "# " and the window shows them as switched-off rules.
+    std::wstring remaps = kmRemap(L"A", kmKey(L"B")) + L"," + kmRemap(L"C", kmKey(L"D"), nullptr, false) + L"," +
+                          kmRemap(L"F13", L"{\"kind\":\"block\"}", kmKey(L"Tab").c_str(), false);
+    Imported r = doImport(kmFile(kmProfile(L"Default", L"", remaps)));
+    EXPECT(r.has(L"a = b") && r.has(L"# c = d") && r.has(L"# f13 = none") && r.has(L"# double:f13 = tab"));
+    EXPECT(!r.has(L"c = d") && r.cfg->errors.empty());
+    EXPECT(r.cfg->rules.size() == 1);  // only the enabled one is live
+    EXPECT(r.notes.back() == L"Imported 3 remaps, 0 layers; 0 skipped");
+
+    ConfDoc doc;
+    doc.parse(r.conf);
+    std::vector<DocRule> rules = doc.rules();
+    int off = 0, on = 0;
+    for (const DocRule& d : rules) (d.enabled ? on : off)++;
+    EXPECT(rules.size() == 4 && on == 1 && off == 3);
+    for (const DocRule& d : rules) EXPECT(d.section == L"global");
+
+    // A disabled profile: every line is off, and so is its header.
+    Imported p = doImport(kmFile(kmProfile(L"Default", L"\"game.exe\"", kmRemap(L"A", kmKey(L"B")) + L"," + kmRemap(L"C", kmKey(L"D")),
+                                           L"", false)));
+    EXPECT(p.has(L"# [app:game.exe]") && p.has(L"# a = b") && p.has(L"# c = d"));
+    EXPECT(!p.has(L"[app:game.exe]") && !p.has(L"a = b") && p.cfg->rules.empty() && p.cfg->errors.empty());
+    doc.parse(p.conf);
+    rules = doc.rules();
+    EXPECT(rules.size() == 2 && !rules[0].enabled && !rules[1].enabled && rules[0].section == L"app:game.exe" && rules[0].headerCommented);
+    // Switching a rule back on in the window revives its header too.
+    doc.setEnabled(rules[0], true);
+    EXPECT(parseConfig(doc.text())->rules.size() == 1 && parseConfig(doc.text())->errors.empty());
+
+    // A section with a mix keeps a live header.
+    EXPECT(r.has(L"[global]") && !r.has(L"# [global]"));
+
+    // A disabled layer: its hold line and its rules are all off.
+    std::wstring layer = L"{\"name\":\"nav\",\"trigger\":\"CapsLock\",\"tap_sends_original\":false,\"tap_action\":null,\"enabled\":false,"
+                         L"\"remaps\":[" + kmRemap(L"H", kmKey(L"Left")) + L"]}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B")), layer)));
+    EXPECT(r.has(L"# hold:capslock = layer:nav") && r.has(L"# h = left") && r.has(L"# [layer:nav]"));
+    EXPECT(!r.has(L"hold:capslock = layer:nav") && r.cfg->rules.size() == 1 && r.cfg->errors.empty());
+    EXPECT(r.notes.back() == L"Imported 2 remaps, 1 layer; 0 skipped");
+}
+
+void testImportProfiles() {
+    // A profile with apps: one [app:exe] section per app, exe lower-cased, same rules in each.
+    Imported r = doImport(kmFile(kmProfile(L"Editor", L"\"Code.EXE\",\"notepad.exe\"", kmRemap(L"CapsLock", kmKey(L"Escape")))));
+    EXPECT(r.has(L"[app:code.exe]") && r.has(L"[app:notepad.exe]"));
+    EXPECT(!r.has(L"[global]") && !r.has(L"[profile:editor]"));
+    EXPECT(r.cfg->errors.empty() && r.cfg->rules.size() == 2);
+    EXPECT(r.cfg->apps.size() == 2 && r.cfg->apps[0] == L"code.exe" && r.cfg->apps[1] == L"notepad.exe");
+    EXPECT(r.cfg->rules[0].app == 0 && r.cfg->rules[1].app == 1);
+    // Counted once per remap, not once per program.
+    EXPECT(r.notes.back() == L"Imported 1 remap, 0 layers; 0 skipped");
+
+    // The app rule is scoped: it fires in the app and not elsewhere.
+    {
+        Rig rig(r.conf.c_str());
+        EXPECT(rig.cfg->rules.size() == 2);
+    }
+
+    // A duplicate program name is written once.
+    r = doImport(kmFile(kmProfile(L"Editor", L"\"a.exe\",\"A.EXE\"", kmRemap(L"X", kmKey(L"Y")))));
+    EXPECT(r.cfg->rules.size() == 1 && r.cfg->apps.size() == 1);
+
+    // Default without apps -> [global]; "default" is matched without regard to case.
+    r = doImport(kmFile(kmProfile(L"default", L"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.has(L"[global]") && r.has(L"a = b") && r.notes.size() == 1);
+
+    // Another app-less profile -> [profile:name], with a note explaining it is not global.
+    r = doImport(kmFile(kmProfile(L"Gaming", L"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.has(L"[profile:gaming]") && r.has(L"a = b") && !r.has(L"[global]"));
+    EXPECT(r.cfg->profiles.size() == 2 && r.cfg->profiles[1] == L"gaming" && r.cfg->rules[0].profile == 1);
+    EXPECT(r.noteHas(L"profile:gaming"));
+    EXPECT(r.cfg->errors.empty());
+
+    // Names with spaces and symbols still make a valid section header.
+    r = doImport(kmFile(kmProfile(L"My Game (v2)!", L"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.has(L"[profile:my-game-v2]") && r.cfg->errors.empty() && r.cfg->rules.size() == 1);
+
+    // Several profiles together, in order, each rule in its own section.
+    std::wstring all = kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B"))) + L"," +
+                       kmProfile(L"Chrome", L"\"chrome.exe\"", kmRemap(L"C", kmKey(L"D"))) + L"," +
+                       kmProfile(L"Other", L"", kmRemap(L"E", kmKey(L"F")));
+    r = doImport(kmFile(all));
+    EXPECT(r.ok && r.cfg->errors.empty() && r.cfg->rules.size() == 3);
+    EXPECT(r.indexOf(L"[global]") < r.indexOf(L"a = b") && r.indexOf(L"a = b") < r.indexOf(L"[app:chrome.exe]") &&
+           r.indexOf(L"[app:chrome.exe]") < r.indexOf(L"c = d") && r.indexOf(L"c = d") < r.indexOf(L"[profile:other]"));
+    EXPECT(r.cfg->rules[0].profile == -1 && r.cfg->rules[0].app == -1);
+    EXPECT(r.cfg->rules[1].app == 0 && r.cfg->rules[2].profile == 1);
+    EXPECT(r.notes.back() == L"Imported 3 remaps, 0 layers; 0 skipped");
+
+    // Programs that cannot be written in a section header are skipped with a note.
+    r = doImport(kmFile(kmProfile(L"P", L"\"my app.exe\",\"ok.exe\"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.has(L"[app:ok.exe]") && !r.has(L"[app:my app.exe]") && r.noteHas(L"my app.exe") && r.cfg->errors.empty());
+    r = doImport(kmFile(kmProfile(L"P", L"\"my app.exe\"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.cfg->rules.empty() && r.noteHas(L"skipped") && r.notes.back() == L"Imported 0 remaps, 0 layers; 1 skipped");
+
+    // Two profiles for the same program give two sections for it (the later rule wins on a clash).
+    r = doImport(kmFile(kmProfile(L"One", L"\"x.exe\"", kmRemap(L"A", kmKey(L"B"))) + L"," + kmProfile(L"Two", L"\"x.exe\"", kmRemap(L"A", kmKey(L"C")))));
+    EXPECT(r.cfg->errors.empty() && r.cfg->rules.size() == 2 && r.cfg->apps.size() == 1);
+
+    // A profile with no remaps and no layers writes nothing.
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"")));
+    EXPECT(r.cfg->rules.empty() && !r.has(L"[global]"));
+}
+
+void testImportLayers() {
+    // hold: line in the profile section, [layer:name] section with the remaps.
+    std::wstring nav = L"{\"name\":\"nav\",\"trigger\":\"CapsLock\",\"tap_sends_original\":true,\"tap_action\":null,\"enabled\":true,\"remaps\":[" +
+                       kmRemap(L"H", kmKey(L"Left")) + L"," + kmRemap(L"J", kmKey(L"Down"), kmKey(L"End").c_str()) + L"]}";
+    Imported r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B")), nav)));
+    EXPECT(r.ok && r.cfg->errors.empty());
+    EXPECT(r.has(L"hold:capslock = layer:nav") && r.has(L"[layer:nav]") && r.has(L"h = left") && r.has(L"j = down") &&
+           r.has(L"double:j = end"));
+    EXPECT(r.indexOf(L"[global]") < r.indexOf(L"hold:capslock = layer:nav") && r.indexOf(L"hold:capslock = layer:nav") < r.indexOf(L"[layer:nav]") &&
+           r.indexOf(L"[layer:nav]") < r.indexOf(L"h = left"));
+    EXPECT(r.cfg->layers.size() == 1 && r.cfg->layers[0] == L"nav");
+    // tap_sends_original with no tap_action: no tap rule, so KeyForge sends the key itself on a tap.
+    EXPECT(!r.has(L"tap:capslock = none"));
+    int layerRules = 0, holdRules = 0;
+    for (const Rule& rule : r.cfg->rules) {
+        if (rule.layer == 0) ++layerRules;
+        if (rule.trig.type == Trigger::Hold && rule.act.kind == Action::Layer && rule.act.layer == 0) ++holdRules;
+    }
+    EXPECT(layerRules == 3 && holdRules == 1);
+    EXPECT(r.notes.back() == L"Imported 3 remaps, 1 layer; 0 skipped");
+
+    // The layer works in the engine: hold CapsLock, press H, get Left.
+    {
+        Rig rig(r.conf.c_str());
+        rig.down(L"capslock");
+        rig.down(L"h");
+        rig.up(L"h");
+        rig.up(L"capslock");
+        bool sawLeft = false;
+        for (const std::wstring& e : rig.out.log) sawLeft = sawLeft || e == L"+left";
+        EXPECT(sawLeft);
+    }
+
+    // tap_action with tap_sends_original -> tap:trigger = action.
+    std::wstring tapLayer = L"{\"name\":\"fn\",\"trigger\":\"CapsLock\",\"tap_sends_original\":true,\"tap_action\":" + kmKey(L"Escape") +
+                            L",\"enabled\":true,\"remaps\":[]}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", tapLayer)));
+    EXPECT(r.has(L"hold:capslock = layer:fn") && r.has(L"tap:capslock = esc") && r.cfg->errors.empty());
+    EXPECT(r.cfg->rules.size() == 2);
+    {
+        Rig rig(r.conf.c_str());
+        rig.down(L"capslock");
+        rig.up(L"capslock");
+        bool sawEsc = false;
+        for (const std::wstring& e : rig.out.log) sawEsc = sawEsc || e == L"+esc";
+        EXPECT(sawEsc);
+    }
+    // ...and a text or modifier tap action.
+    tapLayer = L"{\"name\":\"fn\",\"trigger\":\"Space\",\"tap_sends_original\":true,\"tap_action\":{\"kind\":\"text\",\"text\":\"a b\"},\"enabled\":true}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", tapLayer)));
+    EXPECT(r.has(L"tap:space = \"a b\"") && r.cfg->errors.empty());
+    tapLayer = L"{\"name\":\"fn\",\"trigger\":\"Space\",\"tap_sends_original\":true,\"tap_action\":" + kmKey(L"Tab", L"cs") + L",\"enabled\":true}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", tapLayer)));
+    EXPECT(r.has(L"tap:space = ctrl+shift+tab"));
+
+    // tap_sends_original false: Keyboard Mapper swallows a tap of the trigger, so the import says so.
+    tapLayer = L"{\"name\":\"fn\",\"trigger\":\"CapsLock\",\"tap_sends_original\":false,\"tap_action\":null,\"enabled\":true}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", tapLayer)));
+    EXPECT(r.has(L"hold:capslock = layer:fn") && r.has(L"tap:capslock = none") && r.cfg->errors.empty());
+    {
+        Rig rig(r.conf.c_str());
+        rig.down(L"capslock");
+        rig.up(L"capslock");
+        EXPECT(rig.out.log.empty());  // a tap sends nothing
+    }
+    // A tap_action that Keyboard Mapper would not have used (tap_sends_original is off) is not imported, and a note says so.
+    tapLayer = L"{\"name\":\"fn\",\"trigger\":\"CapsLock\",\"tap_sends_original\":false,\"tap_action\":" + kmKey(L"Escape") + L",\"enabled\":true}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", tapLayer)));
+    EXPECT(!r.has(L"tap:capslock = esc") && r.has(L"tap:capslock = none") && r.noteHas(L"tap_sends_original"));
+
+    // Layers of a per-app profile: written once, with a unique name, and a note says so.
+    std::wstring perApp = L"{\"name\":\"Code Editor\",\"trigger\":\"CapsLock\",\"tap_sends_original\":true,\"enabled\":true,\"remaps\":[" +
+                          kmRemap(L"H", kmKey(L"Left")) + L"]}";
+    perApp = std::wstring(L"{\"name\":\"nav\",") + perApp.substr(perApp.find(L"\"trigger\""));
+    r = doImport(kmFile(kmProfile(L"Code Editor", L"\"code.exe\",\"devenv.exe\"", L"", perApp)));
+    EXPECT(r.cfg->errors.empty());
+    EXPECT(r.has(L"[app:code.exe]") && r.has(L"[app:devenv.exe]") && r.has(L"[layer:code-editor-nav]"));
+    EXPECT(r.has(L"hold:capslock = layer:code-editor-nav"));
+    int sections = 0, holds = 0;
+    for (const std::wstring& ln : r.lines) {
+        if (ln == L"[layer:code-editor-nav]") ++sections;
+        if (ln == L"hold:capslock = layer:code-editor-nav") ++holds;
+    }
+    EXPECT(sections == 1 && holds == 2);  // the layer section once, the hold line in each app
+    EXPECT(r.cfg->layers.size() == 1 && r.cfg->layers[0] == L"code-editor-nav");
+    EXPECT(r.noteHas(L"code-editor-nav") && r.noteHas(L"shared"));
+    EXPECT(r.notes.back() == L"Imported 1 remap, 1 layer; 0 skipped");
+
+    // The per-app layer is not active outside its apps: the hold rules are app-scoped.
+    for (const Rule& rule : r.cfg->rules)
+        if (rule.trig.type == Trigger::Hold) EXPECT(rule.app >= 0);
+
+    // Two profiles with a layer of the same name never share a layer section.
+    std::wstring l1 = L"{\"name\":\"nav\",\"trigger\":\"CapsLock\",\"remaps\":[" + kmRemap(L"H", kmKey(L"Left")) + L"]}";
+    std::wstring l2 = L"{\"name\":\"nav\",\"trigger\":\"Space\",\"remaps\":[" + kmRemap(L"H", kmKey(L"Right")) + L"]}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", l1) + L"," + kmProfile(L"Other", L"", L"", l2)));
+    EXPECT(r.cfg->errors.empty() && r.cfg->layers.size() == 2 && r.cfg->layers[0] == L"nav" && r.cfg->layers[1] == L"other-nav");
+    EXPECT(r.has(L"hold:capslock = layer:nav") && r.has(L"hold:space = layer:other-nav"));
+    // Two layers of the same name in different per-app profiles of the same name stay unique too.
+    r = doImport(kmFile(kmProfile(L"P", L"\"a.exe\"", L"", l1) + L"," + kmProfile(L"P", L"\"b.exe\"", L"", l2)));
+    EXPECT(r.cfg->errors.empty() && r.cfg->layers.size() == 2 && r.cfg->layers[0] != r.cfg->layers[1]);
+
+    // A layer with an unusable trigger is skipped as a whole.
+    std::wstring bad = L"{\"name\":\"x\",\"trigger\":\"Nope\",\"remaps\":[" + kmRemap(L"H", kmKey(L"Left")) + L"]}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", kmRemap(L"A", kmKey(L"B")), bad)));
+    EXPECT(r.cfg->rules.size() == 1 && r.noteHas(L"Nope") && r.notes.back() == L"Imported 1 remap, 0 layers; 1 skipped");
+
+    // A modifier can be a layer trigger.
+    std::wstring mod = L"{\"name\":\"m\",\"trigger\":\"RightAlt\",\"remaps\":[" + kmRemap(L"I", kmKey(L"Up")) + L"]}";
+    r = doImport(kmFile(kmProfile(L"Default", L"", L"", mod)));
+    EXPECT(r.has(L"hold:ralt = layer:m") && r.has(L"i = up") && r.cfg->errors.empty());
+}
+
+void testImportRoundTrip() {
+    // A realistic, fairly large document goes through the parser with no errors.
+    std::wstring navRemaps = kmRemap(L"H", kmKey(L"Left")) + L"," + kmRemap(L"J", kmKey(L"Down")) + L"," + kmRemap(L"K", kmKey(L"Up")) + L"," +
+                             kmRemap(L"L", kmKey(L"Right")) + L"," + kmRemap(L"U", kmKey(L"Home")) + L"," + kmRemap(L"O", kmKey(L"End"));
+    std::wstring nav = L"{\"name\":\"nav\",\"trigger\":\"CapsLock\",\"tap_sends_original\":true,\"tap_action\":" + kmKey(L"Escape") +
+                       L",\"enabled\":true,\"remaps\":[" + navRemaps + L"]}";
+    std::wstring base = kmRemap(L"RightAlt", kmKey(L"LeftCtrl")) + L"," + kmRemap(L"F13", L"{\"kind\":\"text\",\"text\":\"me@example.com\"}") + L"," +
+                        kmRemap(L"Insert", L"{\"kind\":\"block\"}") + L"," + kmRemap(L"PrintScreen", kmKey(L"S", L"ws")) + L"," +
+                        kmRemap(L"Menu", kmKey(L"MediaPlayPause"), kmKey(L"MediaNext").c_str()) + L"," +
+                        kmRemap(L"VK_5D", kmKey(L"BrowserRefresh"), nullptr, false);
+    std::wstring gameRemaps = kmRemap(L"Space", kmKey(L"W")) + L"," + kmRemap(L"LeftWin", L"{\"kind\":\"block\"}");
+    std::wstring doc = kmFile(kmProfile(L"Default", L"", base, nav) + L"," + kmProfile(L"Game", L"\"Game.exe\",\"Other.exe\"", gameRemaps) + L"," +
+                              kmProfile(L"Off", L"\"x.exe\"", kmRemap(L"A", kmKey(L"B")), L"", false),
+                              true, 300);
+    Imported r = doImport(doc);
+    EXPECT(r.ok);
+    EXPECT(r.cfg->errors.empty());
+    for (const std::wstring& e : r.cfg->errors) wprintf(L"  parser: %ls\n", e.c_str());
+    EXPECT(r.cfg->doubleMs == 300);
+    EXPECT(r.notes.back() == L"Imported 15 remaps, 1 layer; 0 skipped");
+    // Live rules: 5 base (the 6th is off) + double + hold + tap + 6 layer + 2 apps x 2 remaps.
+    EXPECT(r.cfg->rules.size() == 5 + 1 + 1 + 1 + 6 + 4);
+
+    // The window lists every one of them, the disabled ones switched off.
+    ConfDoc cd;
+    cd.parse(r.conf);
+    int off = 0;
+    for (const DocRule& d : cd.rules()) off += d.enabled ? 0 : 1;
+    EXPECT(off == 2);  // vk5d and the disabled profile's rule
+
+    // Parsing the output again and re-importing the same JSON gives identical text.
+    Imported again = doImport(doc);
+    EXPECT(again.conf == r.conf);
+
+    // The output through ConfDoc and back is stable: same number of rules.
+    EXPECT(parseConfig(cd.text())->rules.size() == r.cfg->rules.size());
+
+    // Every note is one line.
+    for (const std::wstring& n : r.notes) EXPECT(n.find(L'\n') == std::wstring::npos && !n.empty());
+
+    // Problems in the generated text would be reported in the notes: make sure the check is wired up by importing text
+    // whose profile name could break a header if it were not cleaned up.
+    r = doImport(kmFile(kmProfile(L"a]\n[settings", L"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.cfg->errors.empty() && r.cfg->rules.size() == 1 && !r.noteHas(L"KeyForge reports a problem"));
+    r = doImport(kmFile(kmProfile(L"Default", L"\"evil.exe]\\n[settings\"", kmRemap(L"A", kmKey(L"B")))));
+    EXPECT(r.cfg->errors.empty() && r.cfg->rules.empty());
+}
+
+void testJsonTree() {
+    JsonNode n;
+    EXPECT(parseJsonTree(LR"J({"a":[1,"x",{"b":null,"c":true}],"d":{"e":2.5},"a":"last"})J", n));
+    EXPECT(n.type == JsonNode::Object && n.items.size() == 3);
+    const JsonNode* a = n.get(L"a");
+    EXPECT(a && a->type == JsonNode::String && a->text == L"last");  // the last one wins
+    const JsonNode* d = n.get(L"d");
+    EXPECT(d && d->get(L"e") && d->get(L"e")->type == JsonNode::Number && d->get(L"e")->number == 2.5);
+    EXPECT(!n.get(L"zz") && !d->get(L"zz"));
+    EXPECT(parseJsonTree(L"[1,[2,[3]],{}]", n) && n.type == JsonNode::Array && n.items.size() == 3 && n.items[1].items[1].items[0].number == 3);
+    EXPECT(n.get(L"x") == nullptr);
+    EXPECT(parseJsonTree(L" true ", n) && n.type == JsonNode::Bool && n.flag);
+    EXPECT(parseJsonTree(L"null", n) && n.type == JsonNode::Null);
+    EXPECT(parseJsonTree(LR"J("a\u00e9\n")J", n) && n.text == L"a\x00e9\n");
+    for (const wchar_t* bad : {L"", L"{", L"[1,]", L"{\"a\":}", L"{\"a\" 1}", L"[1] x", L"{a:1}", L"\"x", L"[1 2]"})
+        check(!parseJsonTree(bad, n), __FILE__, __LINE__, std::wstring(L"malformed: ") + bad);
+    std::wstring deep(100, L'[');
+    deep += std::wstring(100, L']');
+    EXPECT(!parseJsonTree(deep, n));  // nesting is bounded, not a stack overflow
+}
+
 }  // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -978,6 +1528,14 @@ int wmain(int argc, wchar_t** argv) {
     testConfDoc();
     testConfDocWindow();
     testJson();
+    testJsonTree();
+    testImportBasics();
+    testImportKeyNames();
+    testImportText();
+    testImportDisabled();
+    testImportProfiles();
+    testImportLayers();
+    testImportRoundTrip();
     wprintf(L"%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }
