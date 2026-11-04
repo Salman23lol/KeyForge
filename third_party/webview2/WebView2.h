@@ -37410,57 +37410,99 @@ EXTERN_C __declspec(selectany) const IID IID_ICoreWebView2CompositionController3
             /* [in] */ ICoreWebView2PointerInfo *pointerInfo);
         
         DECLSPEC_XFGVIRT(ICoreWebView2CompositionController, get_Cursor)
-        /* [propget] */ HRESULT ( STDMETHODCALLTYPE *ÿet_ÿursÿr )ÿ 
-ÿ   ÿ   ÿ   ÿCorÿWebÿiewÿComÿosiÿionÿontÿollÿr3 ÿ Thÿs,ÿ   ÿ   ÿ   ÿ/* ÿretÿal]ÿoutÿ */ÿHCUÿSORÿ*cuÿsorÿ;
-ÿ   ÿ   ÿ
-  ÿ   ÿ DEÿLSPÿC_XÿGVIÿT(IÿoreÿebVÿew2ÿompÿsitÿonCÿntrÿlleÿ, gÿt_SÿsteÿCurÿorIÿ)
-ÿ   ÿ   ÿ* [ÿropÿet]ÿ*/ ÿRESÿLT ÿ STÿMETHODCALLTYPE *get_SystemCursorId )( 
-            ICoreWebView¦ÖÿÖÿ)ÖÿÖÿ¢"ÖÿıÖÿ*úÖÿNÖÿ˜&Öÿ ôÖÿÕöÖÿ;	Öÿ›Öÿ %ÖÿÖÿ5üÖÿ„•åÿzÇäÿióåÿn	äÿwÊåÿ_éäÿyñåÿnäÿ„ºäÿc«åÿ„ãäÿUŸäÿr•åÿR—äÿTäÿZµäÿO…›ÿÂ…–ÿD…—ÿJ…šÿb…–ÿÂ…–ÿD…—ÿJ…šÿq…›ÿÂ…œÿ×…™ÿ†¡ÿb…›ÿş…–ÿ”…˜ÿŸ†¢ÿESUÿT (ÿSTDÿETHÿDCAÿLTYÿE *ÿdd_ÿursÿrChÿngeÿ )(ÿ
- ÿ   ÿ   ÿ  IÿoreÿebVÿew2ÿompÿsitÿonCÿntrÿlleÿ3 *ÿThiÿ,
-ÿ   ÿ   ÿ   ÿ* [ÿn] ÿ/ IÿoreÿebVÿew2ÿursÿrChÿngeÿEveÿtHaÿdleÿ *eÿentÿandÿer,ÿ
-  ÿ   ÿ   ÿ /*ÿ[ouÿ] *ÿ EvÿntRÿgisÿratÿonTÿkenÿ*toÿen)ÿ
- ÿ   ÿ  ÿ   ÿX  ğO@€R 4U‚F 	D%B02Xb‚U0%h@ƒl@/d	qn0`q‚n0,X)@q0-`  SÖÿ³ôÖÿ5öÖÿ;üÖÿSÖÿ³ôÖÿ%Öÿ=üÖÿ&ÖÿÈÖÿšÖÿKÖÿÖÿğ	ÖÿzÖÿJüÖÿrÉäÿz•äÿTäÿZµäÿr•åÿR—äÿTæäÿcØäÿ^âäÿSêäÿ†ååÿiíäÿX²äÿkªåÿv©äÿg½äÿÈQhù3Š)€"¸ F€)€"¸ UŠ)³k^FŠ8€Gf”Ô[ÅipšÒjÔkozÏtÅ`¸t•ËnÆ+Ñ         
-        DECLSPEC_XFGVIRT(ICoreWebView2CompositionControhleò? @%p@t@-`hn@2`h e@) 
-        * pl g@4P ( @@T   ( SôOEDHCD@LLTQPD *Gep_@5tOmath/n@rcvh$eB !( 
-            	  reWebView2CompositionController3 * This,
-            /* [retval][oõ@   À P  À `    @    @     @ @   €    €      (ICoreWebView2CompositionController3, DragEnter)
+        /* [propget] */ HRESULT ( STDMETHODCALLTYPE *get_Cursor )( 
+            ICoreWebView2CompositionController3 * This,
+            /* [retval][out] */ HCURSOR *cursor);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController, get_SystemCursorId)
+        /* [propget] */ HRESULT ( STDMETHODCALLTYPE *get_SystemCursorId )( 
+            ICoreWebView2CompositionController3 * This,
+            /* [retval][out] */ UINT32 *systemCursorId);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController, add_CursorChanged)
+        HRESULT ( STDMETHODCALLTYPE *add_CursorChanged )( 
+            ICoreWebView2CompositionController3 * This,
+            /* [in] */ ICoreWebView2CursorChangedEventHandler *eventHandler,
+            /* [out] */ EventRegistrationToken *token);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController, remove_CursorChanged)
+        HRESULT ( STDMETHODCALLTYPE *remove_CursorChanged )( 
+            ICoreWebView2CompositionController3 * This,
+            /* [in] */ EventRegistrationToken token);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController2, get_AutomationProvider)
+        /* [propget] */ HRESULT ( STDMETHODCALLTYPE *get_AutomationProvider )( 
+            ICoreWebView2CompositionController3 * This,
+            /* [retval][out] */ IUnknown **value);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController3, DragEnter)
         HRESULT ( STDMETHODCALLTYPE *DragEnter )( 
-            ICoreWebView2Compÿ                                                           x *ôoaObbeat,
-            * [in] *' DWORD keySTate,
-            /* [in] */ POINT point,
+            ICoreWebView2CompositionController3 * This,
+            /* [in] */ IDataObject *dataObject,
+            /* [in] */ DWORD keyState,
+            /* [in] */ POINT point,
             /* [retval][out] */ DWORD *effect);
         
-        DECLSPEC_XFGVIRT(ICoreWebView2Coipoó=€°Ğ =€Ì   	€0 À  (  € € €  @@0 € @ @0   LTYPE *DragLeave )( 
-            ICoreWebView2CompositionControlleò? 
- `p                  @@P @ @T @ @l @` h   Oomğ                                                           LLTYPE *DragOver )( 
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController3, DragLeave)
+        HRESULT ( STDMETHODCALLTYPE *DragLeave )( 
+            ICoreWebView2CompositionController3 * This);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController3, DragOver)
+        HRESULT ( STDMETHODCALLTYPE *DragOver )( 
             ICoreWebView2CompositionController3 * This,
             /* [in] */ DWORD keyState,
-         (  ÿ/ @P (  @@ T @` , 
-             
- pt @Pt    D   H *õoeCt!;
-        
-        DECLSPEC]XFGVART(ICoreUebView0C  positionController3, Drop)
-        HRESULT ( STDMETHODCALLTYPE ú@rÿ \À,0ì SÀ,Pì SÀ,p8˜r4ªÀO <¦A8 ¢ A 8˜  Pì  6Gÿ6F×ÿ6F˜ÿ6F›ÿ6F§ÿ6F¿ÿ6Fâÿ6FÅÿ6G­ÿ6Fïÿ6GÊÿ6Gåÿ6FÍÿ6Fñÿ6G˜ÿ6FÁÿ /* [in] */ DWORD keyState,
             /* [in] */ POINT point,
- ğ              @   @     @                        (  ğ/N@@TR@@     C@2`dV@%p@m@/p	to@`to@,`0  l;
+            /* [retval][out] */ DWORD *effect);
+        
+        DECLSPEC_XFGVIRT(ICoreWebView2CompositionController3, Drop)
+        HRESULT ( STDMETHODCALLTYPE *Drop )( 
+            ICoreWebView2CompositionController3 * This,
+            /* [in] */ IDataObject *dataObject,
+            /* [in] */ DWORD keyState,
+            /* [in] */ POINT point,
+            /* [retval][out] */ DWORD *effect);
+        
+        END_INTERFACE
+    } ICoreWebView2CompositionController3Vtbl;
 
     interface ICoreWebView2CompositionController3
     {
-        CONST_VTBL struct ICoreWebView2CompositionController3VtbŒ *ürÂk  €U;
-Š  	i\dcÆ#O8JKÁB2OI	å	dcÆhFeI  reWebView2CompositionController3_QueryInterface(This,riid,ppvObjic”ğ)gà<[ àIs0äˆtğÀA   äAh ˜„AzàØ€w0¼  kt)ğ @          @     @      @    @   @          s)	\
+        CONST_VTBL struct ICoreWebView2CompositionController3Vtbl *lpVtbl;
+    };
+
+    
+
+#ifdef COBJMACROS
+
+
+#define ICoreWebView2CompositionController3_QueryInterface(This,riid,ppvObject)	\
+    ( (This)->lpVtbl -> QueryInterface(This,riid,ppvObject) ) 
+
+#define ICoreWebView2CompositionController3_AddRef(This)	\
     ( (This)->lpVtbl -> AddRef(This) ) 
 
-#define ICoreWePiõÿ¨¯FÀekÙ©H¾IlÙ²H¼bùs˜ŸkµbùbØ¥¤nıpIu] ´!…`p.èiÎ³}4 r  bl -> Release(This) ) 
+#define ICoreWebView2CompositionController3_Release(This)	\
+    ( (This)->lpVtbl -> Release(This) ) 
 
 
 #define ICoreWebView2CompositionController3_get_RootVisualTarget(This,target)	\
-    ( (This)->lpVtbh ş¯íNĞ—Œ>ŞGò‰Œ>é@	âœH>ğG œ€<ïO¢H• ¯„îGâh÷@Ò€   w2CompositionController3_put_RootVisualTarget(This,target)	\
-  ( Xğ/8Ag *|@Bh`)` dp1œ?ChP&°1@H`/¤D H`&°DAf`"´ğ  L	  mfiş         @                      @       u„D†6ƒH†E‡C……G…v†B†3…B…T‡B†‚D…i„C†S…I†7„G…`ƒI…v„C†7…E…VˆC†^ƒI…SendMouseInput(This,eventKind,virtualKeys,mouseData,point) ) 
-#dõïm 1Ch2deRVd%vÂBSml/r	tQohntboh,d3CS`.c oQnp%q	n`up(  is,õ€Ğ X Àà d ÀP 8 @ @ P € Ğ P À   D  @@ H €Ğ h   Input(This,eventKind,pointerInfo) ) 
+    ( (This)->lpVtbl -> get_RootVisualTarget(This,target) ) 
 
-#define ICoreWebView2Com`sù	eî@ÏmLreìiÅq_]åq¿BMriïoˆS@ii¬`ÕqKoh©¼â# ˆ/ T^ép‰,l  ‚ÿ‚ÿ‚4ÿƒÿ‚	ÿ‚ÿ‚+ÿƒ3ÿ‚ÿƒÿ‚'ƒƒ'„‚ÿ‚
-ÿ‚†‚*‚itionController3_get_SystemCursorId(This,systemCursorId)	\
-    H (ôo	q‰,lhVrÂk -4 eÅs7SqsrÅl#uhsmÒHD(LhgÓ+SyitcÍBUriopÉc !   
+#define ICoreWebView2CompositionController3_put_RootVisualTarget(This,target)	\
+    ( (This)->lpVtbl -> put_RootVisualTarget(This,target) ) 
+
+#define ICoreWebView2CompositionController3_SendMouseInput(This,eventKind,virtualKeys,mouseData,point)	\
+    ( (This)->lpVtbl -> SendMouseInput(This,eventKind,virtualKeys,mouseData,point) ) 
+
+#define ICoreWebView2CompositionController3_SendPointerInput(This,eventKind,pointerInfo)	\
+    ( (This)->lpVtbl -> SendPointerInput(This,eventKind,pointerInfo) ) 
+
+#define ICoreWebView2CompositionController3_get_Cursor(This,cursor)	\
+    ( (This)->lpVtbl -> get_Cursor(This,cursor) ) 
+
+#define ICoreWebView2CompositionController3_get_SystemCursorId(This,systemCursorId)	\
+    ( (This)->lpVtbl -> get_SystemCursorId(This,systemCursorId) ) 
+
 #define ICoreWebView2CompositionController3_add_CursorChanged(This,eventHandler,token)	\
     ( (This)->lpVtbl -> add_CursorChanged(This,eventHandler,token) ) 
 
