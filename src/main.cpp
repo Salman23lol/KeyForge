@@ -22,6 +22,8 @@
 #include <commdlg.h>
 
 #include "addon.h"
+#include "hookwatch.h"
+#include <wtsapi32.h>
 #include "app.h"
 #include "config.h"
 #include "default_config.h"
@@ -100,7 +102,7 @@ int importKeysCommand(const std::wstring& keysPath, const std::wstring& outPath)
 }
 
 // Messages posted to the engine thread.
-enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_LAYERS, TM_QUIT };
+enum : UINT { TM_CONFIG = WM_APP + 1, TM_APP, TM_PAUSE, TM_PROFILE, TM_CMD, TM_LAYERS, TM_QUIT, TM_REHOOK };
 // Messages posted to the tray window.
 enum : UINT { UM_TRAY = WM_APP + 20, UM_STATE, UM_RELOAD, UM_EXIT, UM_SHOW, UM_ADDON_LINE, UM_ADDON_EOF };
 
@@ -118,6 +120,7 @@ HHOOK g_hook;
 DWORD g_engineTid;
 HANDLE g_engineReady, g_wake;
 std::atomic<bool> g_quit{false};
+std::atomic<uint32_t> g_lastHookTick{0};  // GetTickCount() of the last hookProc call (watchdog)
 std::atomic<bool> g_processInjected{false};
 std::atomic<HWND> g_captureTarget{nullptr};  // set while the window is recording a key
 std::atomic<unsigned> g_captureSeq{0};       // goes up each time a recording starts or is cancelled
@@ -195,7 +198,10 @@ bool captureKey(uint16_t vk, bool down) {
     return true;
 }
 
+void logLine(const std::wstring& text);
+
 LRESULT CALLBACK hookProc(int code, WPARAM wp, LPARAM lp) {
+    g_lastHookTick.store(GetTickCount(), std::memory_order_relaxed);
     if (code == HC_ACTION) {
         const KBDLLHOOKSTRUCT* k = (const KBDLLHOOKSTRUCT*)lp;
         bool injected = (k->flags & LLKHF_INJECTED) != 0;
@@ -230,6 +236,35 @@ void publishLayers() {
 
 void postState() { PostMessageW(g_hwnd, UM_STATE, g_engine.paused(), g_engine.profile()); }
 
+// Engine thread only: the hook belongs to the thread that installed it. Keys held through the
+// old hook are released first, so nothing stays logically down.
+void rehook(const wchar_t* why) {
+    if (g_noHook) return;
+    g_engine.releaseAll();
+    if (g_hook) UnhookWindowsHookEx(g_hook);  // fails harmlessly when Windows already removed it
+    g_hook = SetWindowsHookExW(WH_KEYBOARD_LL, hookProc, GetModuleHandleW(nullptr), 0);
+    g_lastHookTick.store(GetTickCount(), std::memory_order_relaxed);
+    logLine(std::wstring(L"keyboard hook reinstalled (") + why + (g_hook ? L")" : L") FAILED"));
+}
+
+// Some keyboard key is down now or was pressed since the last call (mouse buttons skipped).
+bool keyboardActive() {
+    bool any = false;
+    for (int vk = 0x08; vk <= 0xFE; ++vk)
+        if (hookwatch::isKeyboardVk(vk) && GetAsyncKeyState(vk) != 0) any = true;  // read all: clears the "pressed" bits
+    return any;
+}
+
+void hookWatchdog() {
+    if (g_noHook) return;
+    LASTINPUTINFO li{sizeof(li)};
+    if (!GetLastInputInfo(&li)) return;
+    DWORD now = GetTickCount();
+    if ((uint32_t)(now - li.dwTime) > hookwatch::kQuietMs) return;  // cheap exit while idle
+    if (hookwatch::hookLooksDead(now, li.dwTime, g_lastHookTick.load(std::memory_order_relaxed), keyboardActive()))
+        rehook(L"watchdog");
+}
+
 bool handleEngineMessage(const MSG& msg) {
     switch (msg.message) {
         case TM_CONFIG: {
@@ -246,9 +281,15 @@ bool handleEngineMessage(const MSG& msg) {
             delete name;
             break;
         }
-        case TM_PAUSE:
+        case TM_PAUSE: {
+            bool was = g_engine.paused();
             g_engine.setPaused(msg.wParam == 2 ? !g_engine.paused() : msg.wParam != 0);
+            if (was && !g_engine.paused()) rehook(L"unpause");
             postState();
+            break;
+        }
+        case TM_REHOOK:
+            rehook(msg.wParam == 1 ? L"resume" : msg.wParam == 2 ? L"session" : L"request");
             break;
         case TM_PROFILE:
             g_engine.setProfile((int)msg.wParam);
@@ -258,6 +299,7 @@ bool handleEngineMessage(const MSG& msg) {
             switch ((int)msg.wParam) {
                 case CmdPause:
                     g_engine.setPaused(!g_engine.paused());
+                    if (!g_engine.paused()) rehook(L"unpause");
                     postState();
                     break;
                 case CmdProfile:
@@ -288,11 +330,14 @@ DWORD WINAPI engineThread(void*) {
     // Hook calls arrive inside the wait/peek below. The wait also wakes for the engine's own
     // deadline (tap-or-hold and chord timeouts).
     bool running = g_hook != nullptr || g_noHook;
+    g_lastHookTick.store(GetTickCount(), std::memory_order_relaxed);
+    DWORD lastWatch = GetTickCount();
     while (running) {
-        DWORD timeout = INFINITE;
+        DWORD timeout = g_noHook ? INFINITE : hookwatch::kCheckEveryMs;
         if (int64_t d = g_engine.deadline()) {
             int64_t left = d - nowUs();
-            timeout = left <= 0 ? 0 : (DWORD)((left + 999) / 1000);
+            DWORD t = left <= 0 ? 0 : (DWORD)((left + 999) / 1000);
+            if (t < timeout) timeout = t;
         }
         MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -302,6 +347,10 @@ DWORD WINAPI engineThread(void*) {
         int64_t now = nowUs();
         if (g_engine.deadline() && now >= g_engine.deadline()) g_engine.onTimer(now);
         publishLayers();  // config, profile and pause changes, and timed layer holds
+        if (running && GetTickCount() - lastWatch >= hookwatch::kCheckEveryMs) {
+            lastWatch = GetTickCount();
+            hookWatchdog();
+        }
     }
     if (g_hook) UnhookWindowsHookEx(g_hook);
     g_engine.releaseAll();
@@ -712,7 +761,18 @@ LRESULT CALLBACK wndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 else if (++g_reloadTries < 10) SetTimer(hwnd, 1, 200, nullptr);
             }
             return 0;
+        // Resume from sleep/hibernate and unlock/logon: the hook may have been dropped while the
+        // machine was busy, so the engine thread installs it again. (g_hwnd is a hidden top-level
+        // window, not HWND_MESSAGE, so power broadcasts reach it.)
+        case WM_POWERBROADCAST:
+            if (wp == PBT_APMRESUMEAUTOMATIC || wp == PBT_APMRESUMESUSPEND) PostThreadMessageW(g_engineTid, TM_REHOOK, 1, 0);
+            return TRUE;
+        case WM_WTSSESSION_CHANGE:
+            if (wp == WTS_SESSION_UNLOCK || wp == WTS_CONSOLE_CONNECT || wp == WTS_SESSION_LOGON)
+                PostThreadMessageW(g_engineTid, TM_REHOOK, 2, 0);
+            return 0;
         case WM_DESTROY:
+            WTSUnRegisterSessionNotification(hwnd);
             if (!g_addon) Shell_NotifyIconW(NIM_DELETE, &g_nid);
             PostQuitMessage(0);
             return 0;
@@ -1068,6 +1128,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, kWindowClass, L"KeyForge", 0, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);
     g_taskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
+    WTSRegisterSessionNotification(g_hwnd, NOTIFY_FOR_THIS_SESSION);
     // Lets a second, non-elevated launch ask this (elevated) one to show its window.
     ChangeWindowMessageFilterEx(g_hwnd, UM_SHOW, MSGFLT_ALLOW, nullptr);
     g_iconOn = makeIcon(true);

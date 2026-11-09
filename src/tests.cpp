@@ -16,6 +16,7 @@
 #include "config.h"
 #include "default_config.h"
 #include "engine.h"
+#include "hookwatch.h"
 #include "executor.h"
 #include "importkeys.h"
 #include "json.h"
@@ -1689,6 +1690,29 @@ void testAddon() {
 
 }  // namespace
 
+void testHookWatchdog() {
+    using hookwatch::hookLooksDead;
+    // Typing with a live hook: the hook ran with (or after) the input.
+    EXPECT(!hookLooksDead(10000, 9900, 9900, true));
+    EXPECT(!hookLooksDead(10000, 9000, 9500, true));
+    // Keys pressed, input recent, hook silent for more than 1.5 s: dead.
+    EXPECT(hookLooksDead(10000, 9900, 5000, true));
+    // Same, but no keyboard key active (mouse only): leave it alone.
+    EXPECT(!hookLooksDead(10000, 9900, 5000, false));
+    // Input is old (idle machine): nothing to judge.
+    EXPECT(!hookLooksDead(10000, 8000, 1000, true));
+    // Hook silent only briefly: not yet.
+    EXPECT(!hookLooksDead(10000, 9900, 9000, true));
+    // GetTickCount wrapping past zero.
+    EXPECT(hookLooksDead(100, 0xFFFFFF00u, 0xFFFF0000u, true));
+    EXPECT(!hookLooksDead(100, 0xFFFFFF00u, 0xFFFFFF00u, true));
+    // Never called since start counts as long ago.
+    EXPECT(hookLooksDead(10000, 9990, 0, true));
+    // Mouse buttons are not keyboard keys; the scanned range is 0x08..0xFE.
+    EXPECT(!hookwatch::isKeyboardVk(VK_LBUTTON) && !hookwatch::isKeyboardVk(VK_RBUTTON) && !hookwatch::isKeyboardVk(VK_MBUTTON));
+    EXPECT(!hookwatch::isKeyboardVk(VK_XBUTTON1) && !hookwatch::isKeyboardVk(VK_XBUTTON2) && !hookwatch::isKeyboardVk(0xFF));
+    EXPECT(hookwatch::isKeyboardVk(VK_BACK) && hookwatch::isKeyboardVk('A') && hookwatch::isKeyboardVk(VK_OEM_CLEAR));
+}
 int wmain(int argc, wchar_t** argv) {
     if (argc >= 3 && !wcscmp(argv[1], L"--check")) {
         auto cfg = loadConfigFile(argv[2]);
@@ -1724,6 +1748,7 @@ int wmain(int argc, wchar_t** argv) {
     testImportLayers();
     testImportRoundTrip();
     testAddon();
+    testHookWatchdog();
     wprintf(L"%d checks, %d failed\n", g_checks, g_failed);
     return g_failed ? 1 : 0;
 }

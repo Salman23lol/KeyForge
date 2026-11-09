@@ -241,3 +241,8 @@ third_party/        the WebView2 SDK (headers and static loader) and the Interce
 Working on the page: `KeyForge.exe --page ui\index.html --devtools` shows the file from disk
 instead of the built-in copy and leaves F12, Inspect and F5 (reload) switched on, so edits
 show up without rebuilding. `--config <file>` points it at a copy of the config.
+
+## Keyboard hook self-repair
+
+Windows silently drops a low-level keyboard hook whose callback is ever too slow (common while logon or resume from sleep/hibernate keeps the machine busy). KeyForge now repairs this itself: it reinstalls the hook after resume, on session unlock/logon, whenever it is un-paused, and from a watchdog that notices keys being typed while the hook has stopped being called. Each repair is logged as `keyboard hook reinstalled (...)`.
+
